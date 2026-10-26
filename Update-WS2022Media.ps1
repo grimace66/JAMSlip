@@ -204,10 +204,15 @@ if ($WorkDir -match '\s') { throw "-WorkDir must not contain spaces (oscdimg boo
 $hostBuild = [Environment]::OSVersion.Version.Build
 if ($hostBuild -lt 20348) { throw "Run this on Windows 11 / Windows Server 2022 or newer (host build $hostBuild is older than the image)." }
 
+# Mount-DiskImage, oscdimg and DISM all need absolute paths - resolve anything relative now.
+$SourceIso = (Resolve-Path -LiteralPath $SourceIso).ProviderPath
+$WorkDir   = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)
 if (-not $OutputIso) {
     $OutputIso = Join-Path (Split-Path -LiteralPath $SourceIso) ("{0} - Updated {1:yyyy-MM}.iso" -f [IO.Path]::GetFileNameWithoutExtension($SourceIso), (Get-Date))
 }
-$drive = (Split-Path -Qualifier ([IO.Path]::GetFullPath($WorkDir))).TrimEnd(':')
+$OutputIso = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputIso)
+if (Test-Path -LiteralPath $OutputIso) { throw "Output ISO already exists: $OutputIso - delete or rename it first." }
+$drive = (Split-Path -Qualifier $WorkDir).TrimEnd(':')
 $free  = (Get-PSDrive $drive).Free / 1GB
 if ($free -lt 45) { throw ("{0:N0} GB free on {1}: - at least 45 GB is needed for -WorkDir." -f $free, $drive) }
 
