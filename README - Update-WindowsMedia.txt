@@ -1,7 +1,30 @@
-Windows media refresh scripts (Server 2022 / Server 2025 / Windows 11)
-=====================================================================
+Windows media refresh (Server 2022 / Server 2025 / Windows 11)
+=============================================================
+
+EASIEST: THE GUI
+  Double-click "Start Windows Media Refresh.cmd" (Windows asks for administrator rights).
+    1. Add ISO...           add one or more ISOs (or drag them onto the list). Mix OSes freely.
+    2. Check for updates    for each ISO: detects the OS, build and editions, then looks up the
+                            newest updates it needs on the Microsoft Update Catalog.
+    3. Review               click an ISO to see exactly which KBs will be applied (and the editions).
+                            ISOs that are already current show "Up to date" and are skipped.
+    4. Start                patches the ISOs one after another, using exactly the reviewed list.
+                            Live progress is on the Log tab. Cancel discards work in progress and
+                            cleans up mounted images; the original ISOs are never changed.
+  Boot media / Secure Boot:
+    [x] Standard ISO                      boot manager signed with the current certificate (PCA 2011)
+    [x] Insert new Secure Boot certificates  an extra "- PCA2023" ISO made by Microsoft's
+                                          Make2023BootableMedia.ps1 (Windows UEFI CA 2023 signed)
+    Tick one or both. This changes only the boot files on the ISO - not the firmware of the PCs you
+    install on.
+  Options: Defender update for images (on), .NET 3.5 (off), Reset base (off), output folder (next to
+  each ISO, or one folder you choose), work folder (default C:\WinMediaRefresh). Settings are
+  remembered in %APPDATA%\WindowsMediaRefresh.
+  New ISOs are never overwritten: if a name exists, " (2)", " (3)" ... is added.
 
 Files (keep them together in one folder)
+  Start Windows Media Refresh.cmd   double-click to open the GUI
+  WindowsMediaRefresh-GUI.ps1       the GUI
   Update-WindowsMedia.ps1           the engine - detects the OS from the ISO and does the work
   Update-WS2022Media-PCA2023.ps1    Windows Server 2022, second version (adds the 2023 boot ISO)
   Update-WS2025Media.ps1            Windows Server 2025
@@ -46,7 +69,7 @@ Before you run
   4. Optional, much faster: exclude C:\WinMediaRefresh from antivirus real-time scanning while it runs.
   5. Run one script at a time - they share C:\WinMediaRefresh (downloaded packages are reused).
 
-Run (elevated PowerShell, from the folder with the scripts)
+Command line instead of the GUI (elevated PowerShell, from the folder with the scripts)
   powershell -ExecutionPolicy Bypass -File .\Update-WS2022Media-PCA2023.ps1 -SourceIso ".\Server 2022 x64 --MAPS-- [X22-74290].ISO"
   powershell -ExecutionPolicy Bypass -File .\Update-WS2025Media.ps1 -SourceIso "D:\ISO\Server2025.iso"
   powershell -ExecutionPolicy Bypass -File .\Update-Win11Media.ps1  -SourceIso "D:\ISO\Win11_25H2_English_x64.iso"

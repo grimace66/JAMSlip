@@ -49,12 +49,29 @@
     Don't apply the Microsoft Defender update for OS installation images.
 .PARAMETER ResetBase
     /ResetBase on the editions (smaller; updates can't be uninstalled afterwards).
+.PARAMETER OutputDir
+    Folder for the new ISO(s) when -OutputIso isn't given. Default: the source ISO's folder.
+    Names are numbered " (2)", " (3)" ... instead of overwriting an existing ISO.
+.PARAMETER PlanOnly
+    Don't service anything: detect the OS/build of the ISO, look up the packages it needs and write
+    them to -PlanPath as JSON (used by the GUI's review step).
+.PARAMETER PlanPath
+    With -PlanOnly: where to write the plan. Without it: apply exactly the packages in this plan.
+.PARAMETER UiLog
+    Also append every progress line to this file (the GUI shows it live).
+.PARAMETER CleanupOnly
+    Discard any images left mounted under -WorkDir and dismount the ISOs (used after Cancel).
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
     [string]$SourceIso,
     [string]$OutputIso,
+    [string]$OutputDir,
+    [switch]$PlanOnly,
+    [string]$PlanPath,
+    [string]$UiLog,
+    [switch]$CleanupOnly,
     [string]$WorkDir = 'C:\WinMediaRefresh',
     [ValidateSet('PCA2011','PCA2023','Both')][string]$BootMedia = 'Both',
     [ValidateSet('WS2022','WS2025','Win11')][string]$ExpectedOs,
@@ -72,6 +89,30 @@ $ProgressPreference    = 'SilentlyContinue'
 function Get-TS { '{0:HH:mm:ss}' -f (Get-Date) }
 function Write-Step([string]$m) { Write-Host "$(Get-TS)  $m" -ForegroundColor Cyan }
 function Write-Note([string]$m) { Write-Host "$(Get-TS)  $m" -ForegroundColor DarkGray }
+
+# With -UiLog, everything shown on screen (including the Defender kit's output) is also appended
+# to that file, which the GUI reads live.
+if ($UiLog) {
+    function Write-UiLog([string]$Text) {
+        for ($try = 0; $try -lt 5; $try++) {
+            try { [IO.File]::AppendAllText($UiLog, $Text + [Environment]::NewLine); return } catch { Start-Sleep -Milliseconds 50 }
+        }
+    }
+    function Write-Host {
+        param([Parameter(Position = 0, ValueFromRemainingArguments = $true)]$Object, $ForegroundColor, $BackgroundColor, [switch]$NoNewline, $Separator = ' ')
+        $text = (@($Object) | ForEach-Object { "$_" }) -join $Separator
+        Write-UiLog $text
+        $p = @{ Object = $text }
+        if ($ForegroundColor) { $p.ForegroundColor = $ForegroundColor }
+        if ($NoNewline) { $p.NoNewline = $true }
+        Microsoft.PowerShell.Utility\Write-Host @p
+    }
+    function Write-Warning {
+        param([Parameter(Position = 0)][string]$Message)
+        Write-UiLog "WARNING: $Message"
+        Microsoft.PowerShell.Utility\Write-Warning $Message
+    }
+}
 
 $DefenderKitUrl   = 'https://go.microsoft.com/fwlink/?linkid=2144531'   # defender-update-kit-x64.zip
 $Make2023Url      = 'https://go.microsoft.com/fwlink/?linkid=2312820'   # Make2023BootableMedia.ps1 (KB5053484)
@@ -314,8 +355,94 @@ function Get-Make2023Script {
 }
 
 # =============================================================================================
+# Plan / cleanup helpers (GUI)
+# =============================================================================================
+function Mount-IsoLetter([string]$Iso) {
+    $img = Mount-DiskImage -ImagePath $Iso -Access ReadOnly -PassThru
+    for ($t = 0; $t -lt 20; $t++) {
+        $vol = $img | Get-Volume -ErrorAction SilentlyContinue
+        if ($vol -and $vol.DriveLetter) { return $vol }
+        Start-Sleep -Milliseconds 500
+    }
+    Dismount-DiskImage -ImagePath $Iso | Out-Null
+    throw "Mounted $Iso but Windows gave it no drive letter."
+}
+function Get-TargetUBR($Prof, $Pkgs) {
+    $kb = $Pkgs['LCU'].KB
+    if ($Prof.ExpectedUBR.ContainsKey($kb)) { return [int]$Prof.ExpectedUBR[$kb] }
+    $m = [regex]::Match($Pkgs['LCU'].Title, '\(\d{5}\.(\d+)\)\s*$')
+    if ($m.Success) { return [int]$m.Groups[1].Value }
+    $null
+}
+function New-MediaPlan {
+    Write-Step "Checking $SourceIso"
+    $vol = Mount-IsoLetter $SourceIso
+    try {
+        $wim = "$($vol.DriveLetter):\sources\install.wim"
+        if (-not (Test-Path -LiteralPath $wim)) { $wim = "$($vol.DriveLetter):\sources\install.esd" }
+        if (-not (Test-Path -LiteralPath $wim)) { throw 'No sources\install.wim or install.esd on this ISO.' }
+        $prof = Resolve-OsProfile $wim
+        $eds  = @(Get-WindowsImage -ImagePath $wim | ForEach-Object { [pscustomobject]@{ Index = $_.ImageIndex; Name = $_.ImageName } })
+        $d1   = Get-WindowsImage -ImagePath $wim -Index 1
+        $cur  = [int]$d1.SPBuild
+        $ver  = "$($d1.Version)"
+    } finally { Dismount-DiskImage -ImagePath $SourceIso | Out-Null }
+    Write-Note "  $($prof.Label), build $ver, $($eds.Count) edition(s)"
+
+    $source = 'Microsoft Update Catalog'
+    if ($UsePinnedUpdates) { $pk = $prof.Pinned; $source = 'built-in October 2026 list' }
+    else {
+        try { $pk = Find-LatestPackages $prof }
+        catch { Write-Warning "Catalog lookup failed ($($_.Exception.Message)); using the built-in October 2026 list."; $pk = $prof.Pinned; $source = 'built-in October 2026 list' }
+    }
+    $target = Get-TargetUBR $prof $pk
+    $list = @()
+    if ($prof.Baseline -and $cur -lt $prof.Baseline.MinUBR) {
+        $list += [pscustomobject]@{ Key = 'Baseline'; KB = $prof.Baseline.KB; Title = $prof.Baseline.Title; Urls = @($prof.Baseline.Urls) }
+    }
+    foreach ($k in $pk.Keys) { $list += [pscustomobject]@{ Key = $k; KB = $pk[$k].KB; Title = $pk[$k].Title; Urls = @($pk[$k].Urls) } }
+    $up = [bool]($target -and $cur -ge $target)
+    if ($up) { Write-Note "  Already at UBR $cur (target $target) - nothing to do." }
+    else { $list | ForEach-Object { Write-Note ("  {0,-8} {1}" -f $_.Key, $_.Title) } }
+    $f = Get-Item -LiteralPath $SourceIso
+    [pscustomobject]@{
+        PlanVersion = 1; Iso = $SourceIso; IsoSize = $f.Length; IsoModified = $f.LastWriteTimeUtc.ToString('o')
+        Os = $prof.Os; Label = $prof.Label; Version = $ver; CurrentUBR = $cur; TargetUBR = $target; UpToDate = $up
+        Editions = $eds; Packages = $list; Source = $source; CreatedUtc = (Get-Date).ToUniversalTime().ToString('o')
+    }
+}
+function Invoke-MountCleanup {
+    Write-Step "Cleaning up after an interrupted run in $WorkDir"
+    Get-WindowsImage -Mounted -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$WorkDir*" } |
+        ForEach-Object { Write-Note "  discarding mount $($_.Path)"; Dismount-WindowsImage -Path $_.Path -Discard -ErrorAction SilentlyContinue | Out-Null }
+    & dism.exe /Cleanup-Mountpoints | Out-Null
+    foreach ($iso in @($SourceIso) + @(Get-ChildItem -LiteralPath $WorkDir -Filter *.iso -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+        $di = Get-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue
+        if ($di -and $di.Attached) { Write-Note "  dismounting $iso"; Dismount-DiskImage -ImagePath $iso | Out-Null }
+    }
+    Write-Step 'Cleanup finished'
+}
+
+# =============================================================================================
 # Pre-flight
 # =============================================================================================
+$SourceIso = (Resolve-Path -LiteralPath $SourceIso).ProviderPath
+$WorkDir   = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir).TrimEnd('\')
+
+if ($CleanupOnly) { Invoke-MountCleanup; exit 0 }
+if ($PlanOnly) {
+    if (-not $PlanPath) { throw '-PlanOnly needs -PlanPath.' }
+    $plan = New-MediaPlan
+    $plan | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $PlanPath -Encoding UTF8
+    exit 0
+}
+$Plan = $null
+if ($PlanPath) {
+    $Plan = Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json
+    if ($Plan.Iso -ne $SourceIso) { throw "Plan $PlanPath is for $($Plan.Iso), not $SourceIso." }
+    if ($Plan.IsoSize -ne (Get-Item -LiteralPath $SourceIso).Length) { throw 'The ISO has changed since it was checked - check for updates again.' }
+}
+
 $Oscdimg = @(
     "${env:ProgramFiles(x86)}\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe",
     "$env:ProgramFiles\Windows Kits\10\Assessment and Deployment Kit\Deployment Tools\amd64\Oscdimg\oscdimg.exe"
@@ -323,17 +450,25 @@ $Oscdimg = @(
 if (-not $Oscdimg) { throw "oscdimg.exe not found. Install the Windows ADK 'Deployment Tools' feature (winget install --id Microsoft.WindowsADK), then rerun." }
 if ($WorkDir -match '\s') { throw "-WorkDir must not contain spaces (oscdimg boot arguments can't quote them)." }
 
-$SourceIso = (Resolve-Path -LiteralPath $SourceIso).ProviderPath
-$WorkDir   = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir)
-if (-not $OutputIso) {
-    $OutputIso = Join-Path (Split-Path -LiteralPath $SourceIso) ("{0} - Updated {1:yyyy-MM}.iso" -f [IO.Path]::GetFileNameWithoutExtension($SourceIso), (Get-Date))
-}
-$OutputIso  = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputIso)
-$OutputIso23 = Join-Path (Split-Path $OutputIso) ([IO.Path]::GetFileNameWithoutExtension($OutputIso) + ' - PCA2023.iso')
 $want2011 = $BootMedia -in 'PCA2011','Both'
 $want2023 = $BootMedia -in 'PCA2023','Both'
-foreach ($o in @($(if ($want2011) { $OutputIso }), $(if ($want2023) { $OutputIso23 })) | Where-Object { $_ }) {
-    if (Test-Path -LiteralPath $o) { throw "Output ISO already exists: $o - delete or rename it first." }
+if ($OutputIso) {
+    $OutputIso   = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputIso)
+    $OutputIso23 = Join-Path (Split-Path $OutputIso) ([IO.Path]::GetFileNameWithoutExtension($OutputIso) + ' - PCA2023.iso')
+    foreach ($o in @($(if ($want2011) { $OutputIso }), $(if ($want2023) { $OutputIso23 })) | Where-Object { $_ }) {
+        if (Test-Path -LiteralPath $o) { throw "Output ISO already exists: $o - delete or rename it first." }
+    }
+} else {
+    $outDir = if ($OutputDir) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir) } else { Split-Path -LiteralPath $SourceIso }
+    New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+    $base = "{0} - Updated {1:yyyy-MM}" -f [IO.Path]::GetFileNameWithoutExtension($SourceIso), (Get-Date)
+    $n = 1
+    do {
+        $sfx = if ($n -gt 1) { " ($n)" } else { '' }
+        $OutputIso   = Join-Path $outDir "$base$sfx.iso"
+        $OutputIso23 = Join-Path $outDir "$base$sfx - PCA2023.iso"
+        $n++
+    } while ((Test-Path -LiteralPath $OutputIso) -or (Test-Path -LiteralPath $OutputIso23))
 }
 
 $drive = (Split-Path -Qualifier $WorkDir).TrimEnd(':')
@@ -360,8 +495,7 @@ $isoMounted = $false
 try {
     # -----------------------------------------------------------------------------------------
     Write-Step 'Copying original media'
-    $img = Mount-DiskImage -ImagePath $SourceIso -PassThru; $isoMounted = $true
-    $vol = $img | Get-Volume
+    $vol = Mount-IsoLetter $SourceIso; $isoMounted = $true
     $Label = if ($vol.FileSystemLabel) { $vol.FileSystemLabel } else { 'WIN_UPDATED' }
     Copy-Item -Path "$($vol.DriveLetter):\*" -Destination $MediaDir -Recurse -Force
     Dismount-DiskImage -ImagePath $SourceIso | Out-Null; $isoMounted = $false
@@ -391,7 +525,16 @@ try {
     # -----------------------------------------------------------------------------------------
     Write-Step 'Resolving update packages'
     $Pkgs = $OsProf.Pinned
-    if (-not $UsePinnedUpdates) {
+    if ($Plan) {
+        if ($Plan.Os -ne $OsProf.Os) { throw "Plan is for $($Plan.Label) but the media is $($OsProf.Label)." }
+        Write-Note "  using the reviewed list from $($Plan.CreatedUtc) ($($Plan.Source))"
+        $Pkgs = [ordered]@{}
+        foreach ($p in $Plan.Packages) {
+            if ($p.Key -ne 'Baseline') { $Pkgs[$p.Key] = @{ KB = $p.KB; Title = $p.Title; Urls = @($p.Urls) } }
+        }
+        foreach ($k in 'LCU','SafeOS','SetupDU','DotNet') { if (-not $Pkgs.Contains($k)) { throw "Plan is missing the $k package." } }
+    }
+    elseif (-not $UsePinnedUpdates) {
         try { $Pkgs = Find-LatestPackages $OsProf }
         catch { Write-Warning "Catalog discovery failed ($($_.Exception.Message)); using the pinned October 2026 list."; $Pkgs = $OsProf.Pinned }
     }
@@ -549,7 +692,7 @@ try {
         $tmp23 = Join-Path $WorkDir 'pca2023-output.iso'
         if (Test-Path -LiteralPath $tmp23) { Remove-Item -LiteralPath $tmp23 -Force }
         $env:PATH = (Split-Path $Oscdimg) + ';' + $env:PATH
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Make2023 -MediaPath $MediaDir -TargetType ISO -ISOPath $tmp23 -StagingDir $Stage23 | Out-Host
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Make2023 -MediaPath $MediaDir -TargetType ISO -ISOPath $tmp23 -StagingDir $Stage23 | ForEach-Object { Write-Host "    $_" }
         if (-not (Test-Path -LiteralPath $tmp23) -or (Get-Item -LiteralPath $tmp23).Length -lt 1GB) {
             throw 'Make2023BootableMedia.ps1 did not produce an ISO - see its messages above.'
         }
@@ -569,7 +712,7 @@ try {
             [pscustomobject]@{ File = $w; Index = $_.ImageIndex; Name = $_.ImageName; Version = $d.Version; UBR = [int]$d.SPBuild }
         }
     }
-    $report | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+    Write-Host ($report | Format-Table -AutoSize | Out-String -Width 200)
     $exp = $OsProf.ExpectedUBR[$Pkgs['LCU'].KB]
     if (-not $exp) { $mm = [regex]::Match($Pkgs['LCU'].Title, '\(\d{5}\.(\d+)\)\s*$'); if ($mm.Success) { $exp = [int]$mm.Groups[1].Value } }
     if ($exp) {
@@ -577,7 +720,8 @@ try {
         if ($bad.Count) { Write-Warning "$($bad.Count) image(s) are not at UBR $exp ($($Pkgs['LCU'].KB)) - check the log." }
         else { Write-Host "All images at UBR $exp ($($Pkgs['LCU'].KB))." -ForegroundColor Green }
     } else { Write-Host "Check the UBR column against the $($Pkgs['LCU'].KB) article." }
-    $made | Format-Table -AutoSize | Out-String -Width 250 | Write-Host
+    Write-Host ($made | Format-Table -AutoSize | Out-String -Width 250)
+    foreach ($x in $made) { Write-Host "OUTPUT: $($x.Iso)" }
     Write-Host "Logs: $LogDir"
 }
 catch {
@@ -592,3 +736,4 @@ finally {
     if ($isoMounted) { Dismount-DiskImage -ImagePath $SourceIso -ErrorAction SilentlyContinue | Out-Null }
     Stop-Transcript | Out-Null
 }
+exit 0
