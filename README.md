@@ -1,6 +1,6 @@
 # JAMSlip
 
-Slipstreams the newest updates into **Windows Server 2022**, **Windows Server 2025** and **Windows 11 (24H2 / 25H2 / 26H2)** installation ISOs. You can remove editions you don't need, and it can build an extra ISO that boots with the new Secure Boot certificate (**Windows UEFI CA 2023**).
+Slipstreams the newest updates into **Windows Server 2022**, **Windows Server 2025** and **Windows 11 (22H2 / 23H2 / 24H2 / 25H2 / 26H2)** installation ISOs. You can remove editions you don't need, and it can build an extra ISO that boots with the new Secure Boot certificate (**Windows UEFI CA 2023**).
 
 Everything is in one PowerShell file: [`JAMSlip-gui.ps1`](JAMSlip-gui.ps1).
 
@@ -33,7 +33,8 @@ Each run follows Microsoft Learn's [Update Windows installation media with Dynam
 
 It also handles a few cases automatically:
 - **Server 2022 RTM:** original-release media first gets KB5030216, which current updates need when installed offline.
-- **Checkpoint updates:** Server 2025 and Windows 11 checkpoint cumulative updates (KB5043080) are installed only where an image needs them.
+- **Checkpoint updates:** Server 2025 and Windows 11 24H2+ checkpoint cumulative updates (KB5043080) are installed only where an image needs them.
+- **Windows 11 22H2 / 23H2:** both versions share one servicing branch, which reached end of servicing on November 10, 2026. Their ISOs get the branch's final updates (the "version 23H2" packages from November 2026), and JAMSlip warns that no newer updates will come. A 22H2 ISO stays 22H2. For new installs, prefer 25H2 or later media.
 - **`install.esd`:** media in this format is converted to `install.wim`, keeping only the editions you chose.
 - **Up to date:** an ISO that's already current is skipped, unless you remove editions; then it's rebuilt without them and no updates are applied.
 
@@ -54,7 +55,7 @@ Keep `JAMSlip-gui.ps1` in a folder only you or administrators can write to (for 
 
 ## Requirements
 
-- **Host:** Windows 11 24H2 or newer, or Windows Server 2025. A Windows 11 host of any version can patch Server 2022 media.
+- **Host:** Windows 11 24H2 or newer, or Windows Server 2025. A Windows 11 22H2 or newer host can patch Windows 11 22H2/23H2 media; any Windows 11 host can patch Server 2022 media.
 - **PowerShell:** Windows PowerShell 5.1.
 - **ADK:** the Windows ADK (offered on first start).
 - **Disk:** about 60 GB free in the work folder (45 GB for one ISO).
@@ -71,14 +72,15 @@ The full history is in the commits. Each version is tagged; see [CHANGELOG.md](C
 | `v2.1` | 2026-10-26 | Windows Forms GUI with ISO queue and a review step |
 | `v3.0` | 2026-10-29 | Edition removal; code review: work-folder lockdown, signature checks, PE signer check, quieter logs |
 | `v4.0` | 2026-10-29 | **JAMSlip**: single file, ADK check and installer on startup, embedded Microsoft-signed Make2023 |
+| `v4.1` | 2026-12-17 | Windows 11 22H2/23H2 media (final updates, end-of-servicing warning); responsive, DPI-aware GUI |
 
 ## Tests
 
 [`tests/`](tests) contains simulation tests for PowerShell 7. Every Windows-only command (DISM, image mounting, downloads, oscdimg) is replaced by a stand-in, so the tests never touch real images:
 
 ```powershell
-pwsh -File tests/Engine.Tests.ps1    # 46 checks: plan, edition removal, remove-only, Windows 11 ESD, cleanup, failures, ADK install
-pwsh -File tests/Gui.Tests.ps1       # 13 checks: GUI readiness rules and child-process arguments
+pwsh -File tests/Engine.Tests.ps1    # 79 checks: plan, edition removal, remove-only, Windows 11 ESD, Windows 11 22H2/23H2, cleanup, failures, ADK install, catalog lookup, OS detection
+pwsh -File tests/Gui.Tests.ps1       # 19 checks: GUI readiness rules, child-process arguments, failure reasons and notices
 pwsh -File tests/Common.Tests.ps1    # argument quoting, junction detection, work-folder validation
 ```
 

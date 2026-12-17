@@ -7,6 +7,7 @@ if (-not $env:TEMP) { $env:TEMP = [IO.Path]::GetTempPath() }
 $Root = Join-Path ([IO.Path]::GetTempPath()) 'jamslip-tests'
 Remove-Item $Root -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $Root | Out-Null
 $global:Fail = 0
+$Stamp = '{0:yyyy-MM}' -f (Get-Date)    # output ISOs are named "<source> - Updated <yyyy-MM of the run>"
 function Assert($cond, $msg) { if ($cond) { Write-Host "  PASS $msg" -ForegroundColor Green } else { Write-Host "  FAIL $msg" -ForegroundColor Red; $global:Fail++ } }
 
 $iso = Join-Path $Root 'Server 2022 [X22].iso'; Set-Content -LiteralPath $iso 'iso'
@@ -40,7 +41,7 @@ function Add-WindowsPackage { param($Path, $PackagePath, $LogPath, $LogLevel)
     if ($global:FailOn -and $pkg -like "*$($global:FailOn)*" -and $m.Wim -like '*install.wim') { throw "simulated DISM failure 0x800f0922" }
     Log-Call "add $(Split-Path $m.Wim -Leaf)#$($m.Index) $(($pkg -split '_')[0]) [$LogLevel]"
     if (-not (Test-Path -LiteralPath $PackagePath)) { throw "package missing $PackagePath" }
-    if ($pkg -match 'kb5134140') { $m.UBR = 5773 } elseif ($pkg -match 'kb5030216') { $m.UBR = [Math]::Max($m.UBR, 1970) } elseif ($pkg -match 'kb5134133') { $m.UBR = 9725 } }
+    if ($pkg -match 'kb5134140') { $m.UBR = 5773 } elseif ($pkg -match 'kb5030216') { $m.UBR = [Math]::Max($m.UBR, 1970) } elseif ($pkg -match 'kb5134133') { $m.UBR = 9725 } elseif ($pkg -match 'kb5136483') { $m.UBR = 7714 } }
 function Export-WindowsImage { param($SourceImagePath, $SourceIndex, $DestinationImagePath, $CompressionType)
     Log-Call "export $(Split-Path $SourceImagePath -Leaf)#$SourceIndex -> $(Split-Path $DestinationImagePath -Leaf)"
     $src = $global:Wims[$SourceImagePath][$SourceIndex - 1]
@@ -105,6 +106,7 @@ function Start-Process { param($FilePath, $ArgumentList, [switch]$NoNewWindow, [
     [pscustomobject]@{ ExitCode = 0 } }
 function Get-BootManagerIssuer { param($Path) 'Microsoft Windows Production PCA 2011' }
 function Get-IsoBootManagerIssuer { param($Path) 'Windows UEFI CA 2023' }
+$RealFindLatestPackages = ${function:Find-LatestPackages}; $RealGetKbArticleUBR = ${function:Get-KbArticleUBR}   # unit-tested in section L
 function Find-LatestPackages { param($OsProfile) $OsProfile.Pinned }
 function Get-KbArticleUBR { param($KB, $Build) $null }
 function Start-Transcript { param($Path) }  function Stop-Transcript { }
@@ -147,8 +149,8 @@ Assert (@($global:Calls | Where-Object { $_ -like 'add *' -and $_ -notmatch '\[W
 Assert ((Calls 'run oscdimg.exe').Count -eq 1 -and (Calls 'run powershell.exe').Count -eq 1) 'oscdimg + Make2023BootableMedia.ps1 each ran once'
 Assert ($global:Make2023Args -match '-NonInteractive' -and $global:Make2023Args -match '-StagingDir \S+pca2023') 'Make2023 runs non-interactive with staging inside the work folder'
 $outs = @(Get-ChildItem $script:OutputDir -Filter *.iso | ForEach-Object Name)
-Assert ($outs -contains 'Server 2022 [X22] - Updated 2026-10.iso' -and $outs -contains 'Server 2022 [X22] - Updated 2026-10 - PCA2023.iso') "both ISOs created: $($outs -join ' | ')"
-Assert ($global:Oscdimg -match '"[^"]+Updated 2026-10\.iso"' -and $global:Oscdimg -match '-lSSS_X64FREE_EN-US_DV9') 'oscdimg gets a quoted output path and a clean label'
+Assert ($outs -contains "Server 2022 [X22] - Updated $Stamp.iso" -and $outs -contains "Server 2022 [X22] - Updated $Stamp - PCA2023.iso") "both ISOs created: $($outs -join ' | ')"
+Assert ($global:Oscdimg -match "`"[^`"]+Updated $Stamp\.iso`"" -and $global:Oscdimg -match '-lSSS_X64FREE_EN-US_DV9') 'oscdimg gets a quoted output path and a clean label'
 Assert (-not (Test-Path $Paths.Media) -and -not (Test-Path $Paths.Temp)) 'working copy removed after success'
 Assert ((Calls 'init-workdir reset=True').Count -eq 1) 'work folder ACL reset ran once'
 Assert ((Get-ChildItem (Join-Path $WorkDir 'packages') -Directory).Name -contains 'KB5134140') 'packages cached per KB'
@@ -156,7 +158,7 @@ Assert ((Get-ChildItem (Join-Path $WorkDir 'packages') -Directory).Name -contain
 # ---------------- B2. second run never overwrites ----------------
 Reset-Run 'B remove 1 and 3'; $script:PlanPath = Join-Path $Root 'plan.json'; $script:KeepEditions = '2,4'; $script:BootMedia = 'PCA2011'
 Assert (Run-Main) 'second run completes'
-Assert ((Test-Path (Join-Path $script:OutputDir 'Server 2022 [X22] - Updated 2026-10 (2).iso'))) 'second run writes "(2)" instead of overwriting'
+Assert ((Test-Path (Join-Path $script:OutputDir "Server 2022 [X22] - Updated $Stamp (2).iso"))) 'second run writes "(2)" instead of overwriting'
 
 # ---------------- C. already current: remove only ----------------
 Reset-Run 'C remove only'
@@ -182,6 +184,58 @@ $cu = Get-ChildItem (Join-Path $WorkDir 'packages') -Recurse -File | Where-Objec
 Assert (@($cu).Count -eq 2) 'CU folder holds target + checkpoint KB5043080'
 Assert ((Calls 'add * windows10.0-kb5030216*').Count -eq 0) 'no Server 2022 baseline on Windows 11'
 Assert ((Calls 'run powershell.exe').Count -eq 0) 'no PCA2023 ISO when only PCA2011 requested'
+
+# ---------------- J. Windows 11 22H2 (build 22621): end-of-servicing branch ----------------
+function Invoke-MainCapture {   # runs Invoke-Main; returns @{ Ok; Error; Warnings }
+    $r = @{ Ok = $true; Error = $null; Warnings = @() }
+    try { $r.Warnings = @(Invoke-Main 3>&1 | Where-Object { $_ -is [Management.Automation.WarningRecord] } | ForEach-Object Message) }
+    catch { $r.Ok = $false; $r.Error = $_.Exception.Message }
+    $r
+}
+Reset-Run 'J win11 22H2 plan'
+$global:Editions = 'Windows 11 Pro','Windows 11 Pro N','Windows 11 Enterprise','Windows 11 Enterprise N','Windows 11 Education','Windows 11 Education N'
+$global:BaseUBR = 2283; $global:BaseBuild = 22621; $global:InstallType = 'Client'; $global:UseEsd = $false
+$script:PlanOnly = $true; $script:PlanPath = Join-Path $Root 'plan-22h2.json'
+$r = Invoke-MainCapture
+Assert $r.Ok "plan mode completes for a 22H2 ISO $($r.Error)"
+$plan = Get-Content $script:PlanPath -Raw | ConvertFrom-Json
+Assert ($plan.Os -eq 'Win11' -and $plan.Label -eq 'Windows 11, version 22H2' -and $plan.Version -like '10.0.22621.*' -and @($plan.Editions).Count -eq 6) '22621 is detected as Windows 11, version 22H2 with 6 editions'
+Assert ((@($plan.Packages).KB -join ',') -eq 'KB5136483,KB5131097,KB5127363,KB5127692') 'plan lists the final 22H2/23H2-branch packages (CU, Safe OS, Setup, .NET)'
+Assert (@($plan.Packages | Where-Object { $_.Title -notlike '*Windows 11, version 23H2*' }).Count -eq 0) 'all packages are the "version 23H2" catalog updates'
+Assert ($plan.CurrentUBR -eq 2283 -and $plan.TargetUBR -eq 7714 -and -not $plan.UpToDate) 'target UBR 7714 (KB5136483), not up to date'
+Assert ($plan.EndOfServicing -eq '2025-10-14' -and $plan.Notice -like '*22H2 reached end of servicing*final updates*') 'plan carries the end-of-servicing date and notice'
+Assert (@($r.Warnings | Where-Object { $_ -like '*22H2 reached end of servicing*' }).Count -eq 1) 'plan mode warns about end of servicing (shown in the GUI log)'
+
+Reset-Run 'J win11 22H2 run'
+$script:PlanPath = Join-Path $Root 'plan-22h2.json'; $script:KeepEditions = '3'; $script:BootMedia = 'PCA2011'; $script:KeepWorkFiles = $true
+$r = Invoke-MainCapture
+Assert $r.Ok "22H2 run from the reviewed plan completes $($r.Error)"
+Assert (@($r.Warnings | Where-Object { $_ -like '*22H2 reached end of servicing*' }).Count -eq 1) 'the run warns about end of servicing'
+Assert ((Calls 'add install.wim#3 windows11.0-kb5136483*').Count -eq 1 -and (Calls 'add install.wim#3 windows11.0-kb5127692*').Count -eq 1) 'edition 3 gets the CU KB5136483 and .NET CU KB5127692'
+Assert ((Calls 'add winre-3.wim#1 windows11.0-kb5131097*').Count -eq 1 -and (Calls 'add boot.wim#* windows11.0-kb5136483*').Count -eq 2) 'WinRE gets Safe OS KB5131097; both boot.wim images get the CU'
+Assert (@(Get-ChildItem (Join-Path $WorkDir 'packages\KB5136483') -File).Count -eq 1 -and (Calls '*kb5043080*').Count -eq 0) 'single-file CU: no checkpoint update (KB5043080 is 24H2+ only)'
+Assert ((Test-Path (Join-Path $Paths.Media 'sources\setup.exe')) -and -not (Test-Path (Join-Path $Paths.Media 'sources\setuphost.exe'))) 'setup.exe copied from WinPE, no setuphost.exe (24H2+ only)'
+Assert (@(@($global:Wims[$Paths.InstallWim]) + @($global:Wims[$Paths.BootWim]) | Where-Object { $_.SPBuild -ne 7714 }).Count -eq 0) 'every image ends at UBR 7714'
+$script:KeepWorkFiles = $false
+
+# ---------------- K. Windows 11 23H2 (build 22631) ----------------
+Reset-Run 'K win11 23H2 plan'
+$global:Editions = 'Windows 11 Enterprise','Windows 11 Education'; $global:BaseBuild = 22631; $global:BaseUBR = 7714
+$script:PlanOnly = $true; $script:PlanPath = Join-Path $Root 'plan-23h2.json'
+Assert (Run-Main) 'plan of a current 23H2 ISO'
+$plan = Get-Content $script:PlanPath -Raw | ConvertFrom-Json
+Assert ($plan.Label -eq 'Windows 11, version 23H2' -and $plan.UpToDate -and $plan.TargetUBR -eq 7714) '22631 at UBR 7714 is Windows 11, version 23H2 and up to date'
+Assert ($plan.EndOfServicing -eq '2026-11-10' -and $plan.Notice -like '*23H2 reached end of servicing on 2026-11-10*') '23H2 plan carries end of servicing 2026-11-10'
+Reset-Run 'K win11 23H2 run'
+$global:BaseUBR = 6060; $script:UsePinnedUpdates = $true; $script:BootMedia = 'PCA2011'
+Assert (Run-Main) '23H2 run with the built-in list completes'
+Assert ((Calls 'add install.wim#2 windows11.0-kb5136483*').Count -eq 1 -and (Calls 'add winre-1.wim#1 windows11.0-kb5131097*').Count -eq 1) '23H2 editions and WinRE get the 23H2-branch packages'
+Reset-Run 'K old host'
+$script:UsePinnedUpdates = $true; $script:BootMedia = 'PCA2011'
+function Get-HostBuild { 22000 }
+$r = Invoke-MainCapture
+Assert (-not $r.Ok -and $r.Error -like '*needs Windows build 22621 or newer*Windows 11 22H2 or later*') "a Windows 11 21H2 host is refused: $($r.Error)"
+function Get-HostBuild { 26200 }
 
 # ---------------- E. cleanup mode ----------------
 Reset-Run 'E cleanup'; $script:CleanupOnly = $true
@@ -232,5 +286,54 @@ function Start-Process { param($FilePath, $ArgumentList, [switch]$NoNewWindow, [
 $script:InstallAdk = $true
 Assert (-not (Run-Main)) 'failed ADK install is reported as a failure'
 $script:InstallAdk = $false
+
+# ---------------- L. catalog lookup: end-of-servicing anchoring and UBR builds ----------------
+Write-Host "`n=== L catalog lookup" -ForegroundColor Cyan
+$global:Queries = New-Object System.Collections.ArrayList
+$global:CatalogRows = @(
+    @('2026-11-13', '2026-11 Cumulative Update for Windows 11, version 23H2 for arm64-based Systems (KB5136483)', 'Windows 11'),
+    @('2026-11-13', '2026-11 Cumulative Update for Windows 11, version 23H2 for x64-based Systems (KB5136483)', 'Windows 11'),
+    @('2026-11-10', '2026-11 Cumulative Update for Windows 11, version 23H2 for x64-based Systems (KB5131087)', 'Windows 11'),
+    @('2026-11-10', '2026-11 Safe OS Dynamic Update for Windows 11, version 23H2 for x64-based Systems (KB5131097)', 'Windows Safe OS Dynamic Update, Windows 10 and later Dynamic Update'),
+    @('2026-10-13', '2026-10 Setup Dynamic Update for Windows 11, version 23H2 for arm64-based Systems (KB5127363)', 'Windows 10 and later Dynamic Update'),
+    @('2026-10-13', '2026-10 Setup Dynamic Update for Windows 11, version 23H2 for x64-based Systems (KB5127363)', 'Windows 10 and later Dynamic Update'),
+    @('2026-10-13', '2026-10 Cumulative Update for .NET Framework 3.5 and 4.8.1 for Windows 11, version 23H2 for x64 (KB5127692)', 'Windows 11'),
+    @('2026-09-08', '2026-09 Setup Dynamic Update for Windows 11, version 23H2 for x64-based Systems (KB5126030)', 'Windows 10 and later Dynamic Update'))
+function Search-Catalog { param($Query)
+    [void]$global:Queries.Add($Query); $month = $Query.Substring(0, 7)
+    foreach ($row in $global:CatalogRows) { if ($row[1].StartsWith($month)) { [pscustomobject]@{ Id = [guid]::NewGuid().ToString(); Title = $row[1]; Products = $row[2]; Date = [datetime]$row[0]; KB = [regex]::Match($row[1], 'KB\d+').Value } } } }
+function Get-CatalogDownloadUrl { param($UpdateId) "https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/$UpdateId/public/x.msu" }
+$p23 = Get-OsProfile -Os Win11 -Version '23H2'
+$found = & $RealFindLatestPackages -OsProfile $p23 -Today ([datetime]'2027-06-15')
+Assert (($global:Queries -join ',') -eq '2026-11 Windows 11 Version 23H2,2026-10 Windows 11 Version 23H2,2026-09 Windows 11 Version 23H2,2026-08 Windows 11 Version 23H2') "after end of servicing the search counts back from 2026-11: $($global:Queries -join ', ')"
+Assert ((@($found.Values | ForEach-Object { $_.KB }) -join ',') -eq 'KB5136483,KB5131097,KB5127363,KB5127692') 'newest x64 package per rule (out-of-band CU, October Setup DU and .NET)'
+Assert ($found.LCU.Title -like '*x64-based*' -and $found.SetupDU.Title -like '*x64-based*') 'arm64 rows are never picked'
+$global:Queries.Clear(); try { [void](& $RealFindLatestPackages -OsProfile $p23 -Today ([datetime]'2026-10-20')) } catch { }   # no CU in the fake October rows
+Assert ($global:Queries[0] -eq '2026-10 Windows 11 Version 23H2') 'before the last catalog month the search starts at today'
+$global:Queries.Clear(); try { [void](& $RealFindLatestPackages -OsProfile (Get-OsProfile -Os Win11 -Version '25H2') -Today ([datetime]'2027-06-15')) } catch { }
+Assert ($global:Queries[0] -eq '2027-06 Windows 11 Version 25H2') 'supported versions still search from today'
+$p22 = Get-OsProfile -Os Win11 -Version '22H2'
+$pk = @{ LCU = @{ KB = 'KB9999999'; Title = '2026-11 Cumulative Update for Windows 11, version 23H2 for x64-based Systems (KB9999999) (22631.7714)' } }
+Assert ((Get-TargetUBR -OsProfile $p22 -Packages $pk) -eq 7714) 'a 22621 image reads the UBR from a "(22631.x)" title suffix'
+function Invoke-WebRequest { param($Uri, [switch]$UseBasicParsing, $TimeoutSec) [pscustomobject]@{ Content = '<title>October 14, 2025&#x2014;KB5066793 (OS Builds 22621.6060 and 22631.6060) | Microsoft Support</title>' } }
+Assert ((& $RealGetKbArticleUBR -KB 'KB5066793' -Build $p22.UbrBuilds) -eq 6060) 'KB article UBR accepts either build of the branch'
+function Invoke-WebRequest { param($Uri, [switch]$UseBasicParsing, $TimeoutSec) [pscustomobject]@{ Content = '<title>November 13, 2026&#x2014;KB5136483 (OS Build 22631.7714) Out-of-band | Microsoft Support</title>' } }
+Assert ((& $RealGetKbArticleUBR -KB 'KB5136483' -Build $p22.UbrBuilds) -eq 7714) 'a 22H2 profile reads "OS Build 22631.x" articles'
+
+# ---------------- M. OS detection and unsupported media ----------------
+Write-Host "`n=== M OS detection" -ForegroundColor Cyan
+function Get-DetectError($build, $type) {
+    $global:Wims['X:\probe.wim'] = @(New-Img 'probe' 1 $type $build)
+    try { [void](Resolve-OsProfile -ImagePath 'X:\probe.wim'); $null } catch { $_.Exception.Message } }
+function Get-DetectLabel($build, $type = 'Client') { $global:Wims['X:\probe.wim'] = @(New-Img 'probe' 1 $type $build); (Resolve-OsProfile -ImagePath 'X:\probe.wim').Label }
+Assert ((Get-DetectLabel 22621) -eq 'Windows 11, version 22H2' -and (Get-DetectLabel 22631) -eq 'Windows 11, version 23H2' -and (Get-DetectLabel 26200) -eq 'Windows 11, version 25H2' -and (Get-DetectLabel 20348 'Server') -eq 'Windows Server 2022') 'builds 22621/22631/26200/20348 map to the right profiles'
+$e = Get-DetectError 22000 'Client'
+Assert ($e -like 'Windows 11, version 21H2 (build 22000) isn''t supported - it reached end of servicing*22H2 / 23H2 / 24H2 / 25H2 / 26H2*') "21H2: $e"
+$e = Get-DetectError 19045 'Client'
+Assert ($e -like 'Windows 10 (build 19045) isn''t supported*Windows 11 22H2*') "Windows 10: $e"
+$e = Get-DetectError 17763 'Server'
+Assert ($e -like 'Windows Server 2019 (build 17763)*Windows Server 2022 / 2025*') "Server 2019: $e"
+$e = Get-DetectError 99999 'Client'
+Assert ($e -like 'This Windows version (build 99999) isn''t supported*') "unknown build: $e"
 
 Write-Host "`n$global:Fail failure(s)" -ForegroundColor $(if ($global:Fail) { 'Red' } else { 'Green' })

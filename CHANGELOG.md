@@ -1,5 +1,18 @@
 # Changelog
 
+## v4.1 - 2026-12-17: Windows 11 22H2 / 23H2 and a responsive GUI
+- **Windows 11 22H2 and 23H2 media (builds 22621 / 22631):** supported. Both share one servicing branch, and the catalog now names its updates "Windows 11, version 23H2". That branch reached end of servicing on November 10, 2026, so these ISOs get its final updates: KB5136483 (cumulative, UBR 7714), KB5131097 (Safe OS), KB5127363 (Setup) and KB5127692 (.NET). The catalog lookup counts back from November 2026 for this branch, so it keeps finding those packages; the built-in list has them too. A 22H2 ISO stays 22H2 (no enablement package).
+- **End-of-servicing warning:** checking or updating a 22H2/23H2 ISO logs a warning, and the plan gets `EndOfServicing` and `Notice` fields.
+- **Clearer errors for unsupported media:** for example "Windows 11, version 21H2 (build 22000) isn't supported - it reached end of servicing on 2024-10-08", or Windows 10 / Server 2019, followed by the list of supported versions.
+- **GUI:**
+  - **Responsive layout:** the window is built from layout panels, so the queue, settings and tabs resize with it. Texts wrap instead of being cut off. A splitter between the queue and the settings can be dragged. The Boot media and Options groups share the width equally.
+  - **DPI-aware:** sharp text at 125-200% scaling instead of a stretched, blurry window, with every size scaled to the font.
+  - **Window size:** opens at a size that fits the screen. The minimum size follows the content.
+  - **Queue:** the ISO column shows the file name (full path in its tooltip) and takes up the free width. The edition list is wide enough for full edition names.
+  - **Selected ISO tab:** a failed check or run shows its reason (the full error stays on the Log tab), and 22H2/23H2 plans show the end-of-servicing note.
+  - **Folders:** "Save new ISOs" fits on one line.
+- **Tests:** no longer assume the output ISOs are named after October 2026 (three checks failed in any other month); new checks for 22H2/23H2 media, the catalog lookup and OS detection.
+
 ## v4.0 - 2026-10-29: JAMSlip (single file)
 - **One file:** `JAMSlip-gui.ps1` now contains the engine, the shared helpers and the GUI. With no parameters it opens the GUI (and elevates itself); with `-SourceIso` it runs from the command line. The GUI runs the same file as a hidden child process for each job.
 - **ADK check on startup:** if `oscdimg.exe` is missing, JAMSlip asks to install the full Windows ADK. It uses `winget install --id Microsoft.WindowsADK --exact --silent` when winget is available. Otherwise it downloads Microsoft's `adksetup.exe`, checks its Microsoft signature, and runs it with `/quiet`. If the ADK is installed without Deployment Tools, JAMSlip explains how to add them.

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $File = Join-Path $PSScriptRoot '..' 'JAMSlip-gui.ps1'
 . $File
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($File, [ref]$null, [ref]$null)
-foreach ($n in 'Get-EditionCount','Test-RemovesEditions','Test-NeedsRun','Update-ReadyStatus','Get-EngineArgument','Get-DetailText') {
+foreach ($n in 'Get-EditionCount','Test-RemovesEditions','Test-NeedsRun','Update-ReadyStatus','Get-EngineArgument','Get-DetailText','Get-ErrorSummary') {
     . ([scriptblock]::Create(($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1).Extent.Text))
 }
 $fail = 0; function Assert($c, $m) { if ($c) { "  PASS $m" } else { "  FAIL $m"; $script:fail++ } }
@@ -47,4 +47,17 @@ $tag.Keep = @(2,4)
 $d = Get-DetailText $tag
 Assert ($d -match 'keeping 2 of 4' -and $d -match 'removing: Windows Server 2022 Standard, Windows Server 2022 Datacenter$' -or $d -match 'removing: Windows Server 2022 Standard, Windows Server 2022 Datacenter\r?\n') 'detail text names the removed editions'
 Assert ($d -match 'KB5134140') 'detail text lists the cumulative update'
+"== failure reason"
+$err = "Unsupported Windows client build 22000: Windows 11, version 21H2 isn't supported.`r`nAt C:\Users\x\Downloads\JAMSlip-gui.ps1:470 char:19`r`n+ ...   default { throw `"Unsupported ...`"`r`n+                 ~~~~~~~~`r`n    + CategoryInfo          : OperationStopped: (:) [], RuntimeException`r`n    + FullyQualifiedErrorId : Unsupported`r`n"
+Assert ((Get-ErrorSummary $err) -eq "Unsupported Windows client build 22000: Windows 11, version 21H2 isn't supported.") 'error record reduced to its message'
+Assert ((Get-ErrorSummary "C:\Tools\JAMSlip\JAMSlip-gui.ps1 : Only x64 media is supported.`r`n    + CategoryInfo : NotSpecified") -eq 'Only x64 media is supported.') 'script-name prefix removed'
+Assert ((Get-ErrorSummary '') -eq '' -and (Get-ErrorSummary "`r`n  `r`n") -eq '') 'empty error text gives an empty reason'
+$failed = @{ Path = 'D:\ISO\Win11_21H2.iso'; Plan = $null; Keep = @(); Status = 'Check failed'; Error = 'Windows 11, version 21H2 is not supported.' }
+$d = Get-DetailText $failed
+Assert ($d -match 'Problem:  Windows 11, version 21H2 is not supported\.' -and $d -notmatch 'Not checked yet') 'failed check shows its reason instead of "Not checked yet"'
+$failed.Error = $null
+Assert ((Get-DetailText $failed) -match 'Not checked yet') 'no reason: "Not checked yet" hint'
+"== end-of-servicing notice"
+$tag.Plan | Add-Member -NotePropertyName Notice -NotePropertyValue 'Windows 11, version 22H2 reached end of servicing.' -Force
+Assert ((Get-DetailText $tag) -match 'NOTE: Windows 11, version 22H2 reached end of servicing\.') 'plan notice shown in the details'
 "$fail failure(s)"

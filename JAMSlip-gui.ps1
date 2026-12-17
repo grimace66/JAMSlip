@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
     JAMSlip - slipstreams the newest updates into Windows Server 2022, Windows Server 2025 and
-    Windows 11 (24H2 / 25H2 / 26H2) installation ISOs. Everything is in this one file.
+    Windows 11 (22H2 / 23H2 / 24H2 / 25H2 / 26H2) installation ISOs. Everything is in this one file.
 
 .DESCRIPTION
     Run it with no parameters to open the GUI (it asks for administrator rights itself):
@@ -18,6 +18,9 @@
     Update"); optionally removes editions; adds the Defender update for images; builds a standard ISO
     and/or a "Windows UEFI CA 2023" ISO with Microsoft's Make2023BootableMedia.ps1 (KB5053484), which
     is embedded at the end of this file. The original ISO is never changed.
+
+    Windows 11 22H2 and 23H2 share one servicing branch, which reached end of servicing on
+    2026-11-10: their media get that branch's final (November 2026) updates, with a warning.
 
     On start the GUI checks for the Windows Assessment and Deployment Kit (ADK, needed for oscdimg.exe)
     and offers to install it (winget package Microsoft.WindowsADK).
@@ -39,7 +42,7 @@
     Comma-separated install.wim index numbers (as listed on the source ISO) to keep and patch,
     e.g. "2,4". All other editions are removed from the new ISO. Default: keep every edition.
 .PARAMETER ExpectedOs
-    Stop unless the ISO is this OS (WS2022, WS2025, Win11).
+    Stop unless the ISO is this OS (WS2022, WS2025, Win11 = any supported Windows 11 version).
 .PARAMETER PlanOnly
     Only write the update plan to -PlanPath: OS, build, editions and exact packages (nothing serviced).
 .PARAMETER PlanPath
@@ -344,8 +347,14 @@ if ($UiLog) {
 
 #region ---- OS profiles -------------------------------------------------------------------------
 # Each profile holds the catalog search, the title rules that pick each package type, and a
-# built-in package list (verified on the Microsoft Update Catalog 2026-10-29) used with
-# -UsePinnedUpdates or when the catalog can't be reached.
+# built-in package list (verified on the Microsoft Update Catalog 2026-10-29; Windows 11 22H2/23H2
+# on 2026-12-17) used with -UsePinnedUpdates or when the catalog can't be reached.
+# Optional profile fields:
+#   UbrBuilds         builds that share the branch's UBRs (KB articles and titles may name either)
+#   LastCatalogMonth  branch past its end of servicing: the catalog lookup searches back from this
+#                     month instead of today, so it keeps finding the final packages
+#   EndOfServicing / Notice   shown as a warning and written to the plan
+#   PinnedMonth       month of the built-in list (default 'October 2026')
 
 function New-TitleRule([string]$Pattern, [string]$ProductsMatch, [string]$ProductsNotMatch) {
     # Returns a filter scriptblock for Where-Object over catalog rows.
@@ -414,7 +423,45 @@ function Get-OsProfile {
             }
         }
         'Win11' {
-            if ($Version -notin '24H2', '25H2', '26H2') { throw "Unsupported Windows 11 version '$Version'." }
+            if ($Version -in '22H2', '23H2') {
+                # 22H2 (build 22621) and 23H2 (22631 = 22621 + an enablement package) share one servicing
+                # branch: same packages, same UBRs. Since 22H2 left servicing, catalog titles name only
+                # 23H2. The branch's last updates are from November 2026 (23H2 Enterprise/Education end
+                # of servicing, 2026-11-10); there is no November Setup DU or .NET update, so October's
+                # are the newest (Microsoft Learn: use the most recent published version of each).
+                $name = 'Windows 11,? [Vv]ersion 23H2'
+                $end  = @{ '22H2' = @('2025-10-14', '2024-10-08'); '23H2' = @('2026-11-10', '2025-11-11') }[$Version]
+                return @{
+                    Os = 'Win11'; Label = "Windows 11, version $Version"; Build = @{ '22H2' = 22621; '23H2' = 22631 }[$Version]
+                    UbrBuilds = @(22621, 22631); MinHostBuild = 22621
+                    Query = '{0} Windows 11 Version 23H2'
+                    Rules = [ordered]@{
+                        LCU     = New-TitleRule "^\d{4}-\d{2} Cumulative Update for $name for x64-based Systems \(KB\d+\)"
+                        SafeOS  = New-TitleRule "^\d{4}-\d{2} Safe OS Dynamic Update for $name for x64"
+                        SetupDU = New-TitleRule "^\d{4}-\d{2} Setup Dynamic Update for $name for x64"
+                        DotNet  = New-TitleRule "^\d{4}-\d{2} Cumulative Update for \.NET Framework 3\.5 and 4\.8\.1 for $name for x64"
+                    }
+                    Baseline = $null
+                    KnownUBR = @{ KB5131087 = 7711; KB5136483 = 7714 }
+                    LastCatalogMonth = [datetime]'2026-11-01'
+                    EndOfServicing   = [datetime]$end[0]
+                    Notice = ("Windows 11, version $Version reached end of servicing on {0} (Enterprise/Education; Home/Pro on {1}). " +
+                              'It gets the final updates of the 22H2/23H2 branch (November 2026) - no newer updates will come. ' +
+                              'Consider Windows 11 25H2 or later media.') -f $end[0], $end[1]
+                    PinnedMonth = 'November 2026'
+                    Pinned = [ordered]@{
+                        LCU     = @{ KB = 'KB5136483'; Title = '2026-11 Cumulative Update for Windows 11, version 23H2 for x64-based Systems (KB5136483)'
+                                     Urls = @("$CDN/2c9f6072-741f-458b-9656-ce6cbc1ea071/public/windows11.0-kb5136483-x64_ba42710f193f68ab43a4647e96edff6c1bab9e98.msu") }
+                        SafeOS  = @{ KB = 'KB5131097'; Title = '2026-11 Safe OS Dynamic Update for Windows 11, version 23H2 for x64-based Systems (KB5131097)'
+                                     Urls = @("$CDN/09c3606f-1c3b-47e7-a827-00df0adf95f0/public/windows11.0-kb5131097-x64_d273de729b6b52e3f4c12b9fc2799362683e4f06.cab") }
+                        SetupDU = @{ KB = 'KB5127363'; Title = '2026-10 Setup Dynamic Update for Windows 11, version 23H2 for x64-based Systems (KB5127363)'
+                                     Urls = @("$CDN/9cbbaca1-ed50-430e-8402-f6a78a5ce222/public/windows11.0-kb5127363-x64_9095568aab857f551a16923da94185f419d355a7.cab") }
+                        DotNet  = @{ KB = 'KB5127692'; Title = '2026-10 Cumulative Update for .NET Framework 3.5 and 4.8.1 for Windows 11, version 23H2 for x64 (KB5127692)'
+                                     Urls = @("$CDN/7975e95d-2cd3-4091-96a9-a9650f725766/public/windows11.0-kb5127692-x64-ndp481_c8f38afceaa8bb906249ea88e6a1200049572fd3.msu") }
+                    }
+                }
+            }
+            if ($Version -notin '24H2', '25H2', '26H2') { throw "Unsupported Windows 11 version '$Version' (supported: 22H2, 23H2, 24H2, 25H2, 26H2)." }
             $name  = "Windows 11,? [Vv]ersion $Version"
             $build = @{ '24H2' = 26100; '25H2' = 26200; '26H2' = 26300 }[$Version]
             $dotnet = if ($Version -eq '26H2') {
@@ -456,19 +503,37 @@ function Resolve-OsProfile {
     $info  = Get-WindowsImage -ImagePath $ImagePath -Index 1
     $build = ([version]$info.Version).Build
     if ("$($info.Architecture)" -notin '9', 'x64', 'amd64') { throw "Only x64 media is supported (image architecture: $($info.Architecture))." }
+    $supported = 'JAMSlip supports Windows Server 2022 / 2025 and Windows 11 22H2 / 23H2 / 24H2 / 25H2 / 26H2'
+    $why = ''
     if ($info.InstallationType -like 'Server*') {
         switch ($build) {
             20348   { return (Get-OsProfile -Os 'WS2022') }
             26100   { return (Get-OsProfile -Os 'WS2025') }
-            default { throw "Unsupported Windows Server build $build (supported: 20348 = 2022, 26100 = 2025)." }
+            14393   { $what = 'Windows Server 2016' }
+            17763   { $what = 'Windows Server 2019' }
+            25398   { $what = 'Windows Server, version 23H2' }
+            default { $what = 'This Windows Server version' }
         }
+        throw "$what (build $build) isn't supported. $supported."
     }
     switch ($build) {
+        22621   { return (Get-OsProfile -Os 'Win11' -Version '22H2') }
+        22631   { return (Get-OsProfile -Os 'Win11' -Version '23H2') }
         26100   { return (Get-OsProfile -Os 'Win11' -Version '24H2') }
         26200   { return (Get-OsProfile -Os 'Win11' -Version '25H2') }
         26300   { return (Get-OsProfile -Os 'Win11' -Version '26H2') }
-        default { throw "Unsupported Windows client build $build (supported: Windows 11 24H2 / 25H2 / 26H2)." }
+        22000   { $what = 'Windows 11, version 21H2'; $why = ' - it reached end of servicing on 2024-10-08' }
+        28000   { $what = 'Windows 11, version 26H1' }
+        { $_ -ge 10240 -and $_ -le 19045 } { $what = 'Windows 10' }
+        default { $what = 'This Windows version' }
     }
+    throw "$what (build $build) isn't supported$why. $supported."
+}
+
+function Get-PinnedListName([hashtable]$OsProfile) {
+    # How the built-in package list is named in the log and the plan.
+    $month = if ($OsProfile.PinnedMonth) { $OsProfile.PinnedMonth } else { 'October 2026' }
+    "built-in list ($month)"
 }
 
 #endregion
@@ -510,13 +575,20 @@ function Get-CatalogDownloadUrl {
 }
 
 function Find-LatestPackages {
-    <# .SYNOPSIS  Searches the last four months and returns the newest package for each rule of the profile. #>
+    <#
+    .SYNOPSIS  Searches the last four months and returns the newest package for each rule of the profile.
+    .PARAMETER Today
+        Date the search counts back from (default: now). A branch past its end of servicing counts
+        back from its LastCatalogMonth instead, so its final packages are still found years later.
+    #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][hashtable]$OsProfile)
+    param([Parameter(Mandatory)][hashtable]$OsProfile, [datetime]$Today = (Get-Date))
+    $anchor = $Today
+    if ($OsProfile.LastCatalogMonth -and $OsProfile.LastCatalogMonth -lt $anchor) { $anchor = $OsProfile.LastCatalogMonth }
     $rows = New-Object System.Collections.ArrayList
     $seen = @{}
     for ($monthsBack = 0; $monthsBack -lt 4; $monthsBack++) {
-        $query = $OsProfile.Query -f (Get-Date).AddMonths(-$monthsBack).ToString('yyyy-MM')
+        $query = $OsProfile.Query -f $anchor.AddMonths(-$monthsBack).ToString('yyyy-MM', [Globalization.CultureInfo]::InvariantCulture)
         foreach ($r in @(Search-Catalog -Query $query)) {
             if (-not $seen.ContainsKey($r.Id)) { $seen[$r.Id] = $true; [void]$rows.Add($r) }
         }
@@ -536,14 +608,16 @@ function Get-KbArticleUBR {
     <#
     .SYNOPSIS  Reads the resulting build of an update from its KB article title, e.g.
                "October 26, 2026-KB5134140 (OS Build 20348.5773) Out-of-band" -> 5773. $null if unknown.
+    .PARAMETER Build
+        The build(s) of the branch: any of them may appear (e.g. "OS Builds 22621.6060 and 22631.6060").
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$KB, [Parameter(Mandatory)][int]$Build)
+    param([Parameter(Mandatory)][string]$KB, [Parameter(Mandatory)][int[]]$Build)
     try {
         $number = $KB -replace '^KB', ''
         $html  = (Invoke-WebRequest -Uri ($KbArticleUrl -f $number) -UseBasicParsing -TimeoutSec 30).Content
         $title = [regex]::Match($html, '<title>([^<]+)</title>', 'IgnoreCase').Groups[1].Value
-        if ($title -match [regex]::Escape($KB) -and $title -match "\b$Build\.(\d+)\b") { return [int]$Matches[1] }
+        if ($title -match [regex]::Escape($KB) -and $title -match "\b(?:$($Build -join '|'))\.(\d+)\b") { return [int]$Matches[1] }
     } catch { Write-Note "  (couldn't read the $KB article: $($_.Exception.Message))" }
     $null
 }
@@ -554,9 +628,10 @@ function Get-TargetUBR {
     param([Parameter(Mandatory)][hashtable]$OsProfile, [Parameter(Mandatory)]$Packages)
     $lcu = $Packages['LCU']
     if ($OsProfile.KnownUBR.ContainsKey($lcu.KB)) { return [int]$OsProfile.KnownUBR[$lcu.KB] }
-    $m = [regex]::Match($lcu.Title, "\($($OsProfile.Build)\.(\d+)\)\s*$")
+    $builds = if ($OsProfile.UbrBuilds) { @($OsProfile.UbrBuilds) } else { @($OsProfile.Build) }   # UBRs are shared across a branch's builds
+    $m = [regex]::Match($lcu.Title, "\((?:$($builds -join '|'))\.(\d+)\)\s*$")
     if ($m.Success) { return [int]$m.Groups[1].Value }
-    Get-KbArticleUBR -KB $lcu.KB -Build $OsProfile.Build
+    Get-KbArticleUBR -KB $lcu.KB -Build $builds
 }
 
 #endregion
@@ -1162,14 +1237,16 @@ function New-MediaPlan {
         $version   = "$($first.Version)"
     } finally { Dismount-DiskImage -ImagePath $SourceIso | Out-Null }
     Write-Note "  $($osProfile.Label), build $version, $($editions.Count) edition(s)"
+    if ($osProfile.Notice) { Write-Warning $osProfile.Notice }
 
     $source = 'Microsoft Update Catalog'
-    if ($UsePinnedUpdates) { $packages = $osProfile.Pinned; $source = 'built-in list (October 2026)' }
+    $pinnedName = Get-PinnedListName $osProfile
+    if ($UsePinnedUpdates) { $packages = $osProfile.Pinned; $source = $pinnedName }
     else {
         try { $packages = Find-LatestPackages -OsProfile $osProfile }
         catch {
-            Write-Warning "Catalog lookup failed ($($_.Exception.Message)); using the built-in October 2026 list."
-            $packages = $osProfile.Pinned; $source = 'built-in list (October 2026)'
+            Write-Warning "Catalog lookup failed ($($_.Exception.Message)); using the $pinnedName."
+            $packages = $osProfile.Pinned; $source = $pinnedName
         }
     }
     $target = Get-TargetUBR -OsProfile $osProfile -Packages $packages
@@ -1187,6 +1264,8 @@ function New-MediaPlan {
         PlanVersion = 2; Iso = $SourceIso; IsoSize = $iso.Length; IsoModified = $iso.LastWriteTimeUtc.ToString('o')
         Os = $osProfile.Os; Label = $osProfile.Label; Version = $version; CurrentUBR = $current; TargetUBR = $target
         UpToDate = $upToDate; Editions = $editions; Packages = $list; Source = $source
+        EndOfServicing = $(if ($osProfile.EndOfServicing) { $osProfile.EndOfServicing.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } else { $null })
+        Notice = $osProfile.Notice                       # end-of-servicing warning, $null for supported versions
         CreatedUtc = (Get-Date).ToUniversalTime().ToString('o')
     }
 }
@@ -1243,7 +1322,7 @@ function Get-RunPackageList {
     }
     if ($UsePinnedUpdates) { return $OsProfile.Pinned }
     try { return (Find-LatestPackages -OsProfile $OsProfile) }
-    catch { Write-Warning "Catalog lookup failed ($($_.Exception.Message)); using the built-in October 2026 list."; return $OsProfile.Pinned }
+    catch { Write-Warning "Catalog lookup failed ($($_.Exception.Message)); using the $(Get-PinnedListName $OsProfile)."; return $OsProfile.Pinned }
 }
 
 function Invoke-MediaRefresh {
@@ -1278,9 +1357,11 @@ function Invoke-MediaRefresh {
         $osProfile = Resolve-OsProfile -ImagePath $Paths.InstallWim
         Write-Step "Detected: $($osProfile.Label) - $($editions.Count) edition(s) kept"
         if ($ExpectedOs -and $osProfile.Os -ne $ExpectedOs) { throw "This ISO is $($osProfile.Label), not $ExpectedOs (-ExpectedOs)." }
+        if ($osProfile.Notice) { Write-Warning $osProfile.Notice }
         $hostBuild = Get-HostBuild
         if ($serviceImages -and $hostBuild -lt $osProfile.MinHostBuild) {
-            throw "Servicing $($osProfile.Label) needs Windows build $($osProfile.MinHostBuild) or newer on this PC (it is $hostBuild) - e.g. Windows 11 24H2+."
+            $hostHint = if ($osProfile.MinHostBuild -ge 26100) { 'Windows 11 24H2 or later, or Windows Server 2025' } elseif ($osProfile.MinHostBuild -ge 22621) { 'Windows 11 22H2 or later' } else { 'Windows 11 or Windows Server 2022 or later' }
+            throw "Servicing $($osProfile.Label) needs Windows build $($osProfile.MinHostBuild) or newer on this PC (it is $hostBuild) - e.g. $hostHint."
         }
 
         $packages = $null
@@ -1493,6 +1574,48 @@ function Show-JAMSlipGui {
     }
 
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    # System DPI awareness (before any window exists): crisp text on a high-DPI display; the layout scales itself.
+    try {
+        if (-not ('JAMSlip.NativeDpi' -as [type])) {
+            Add-Type -Namespace JAMSlip -Name NativeDpi -MemberDefinition '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+        }
+        [void][JAMSlip.NativeDpi]::SetProcessDPIAware()
+    } catch { }   # older or unusual hosts: Windows scales the window as a bitmap instead
+    # A check box whose text wraps to the width it is given (the standard one only grows wider), and a
+    # group box that measures its content at the width it is given (the standard one ignores the width,
+    # so wrapped text inside it would be cut off).
+    try {
+        if (-not ('JAMSlip.AutoGroupBox' -as [type])) {
+            Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System; using System.Drawing; using System.Windows.Forms;
+namespace JAMSlip {
+    public class WrapCheckBox : CheckBox {
+        public WrapCheckBox() { CheckAlign = ContentAlignment.TopLeft; TextAlign = ContentAlignment.TopLeft; }
+        public override Size GetPreferredSize(Size proposedSize) {
+            Size single = base.GetPreferredSize(Size.Empty);
+            if (proposedSize.Width <= 1 || proposedSize.Width >= single.Width) { return single; }
+            Size line   = TextRenderer.MeasureText(Text, Font);
+            int  chrome = Math.Max(0, single.Width - line.Width);
+            Size text   = TextRenderer.MeasureText(Text, Font, new Size(Math.Max(1, proposedSize.Width - chrome), int.MaxValue), TextFormatFlags.WordBreak);
+            return new Size(proposedSize.Width, Math.Max(single.Height, text.Height + Math.Max(0, single.Height - line.Height)));
+        }
+    }
+    public class AutoGroupBox : GroupBox {
+        public override Size GetPreferredSize(Size proposedSize) {
+            if (Controls.Count == 0) { return base.GetPreferredSize(proposedSize); }
+            Control content = Controls[0];
+            Rectangle inside = DisplayRectangle;
+            int chromeWidth  = Width - inside.Width + content.Margin.Horizontal;
+            int chromeHeight = Height - inside.Height + content.Margin.Vertical;
+            bool constrained = proposedSize.Width > 1 && proposedSize.Width < int.MaxValue;
+            Size inner = content.GetPreferredSize(new Size(constrained ? Math.Max(1, proposedSize.Width - chromeWidth) : 0, 0));
+            return new Size(constrained ? proposedSize.Width : inner.Width + chromeWidth, inner.Height + chromeHeight);
+        }
+    }
+}
+'@
+        }
+    } catch { }   # falls back to the standard check box
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
     $AppTitle      = $AppName
@@ -1539,87 +1662,160 @@ function Show-JAMSlipGui {
     #endregion
 
     #region ---- Layout ---------------------------------------------------------------------------------
+    # Built from layout panels instead of fixed positions, so the window reflows when it is resized and
+    # nothing is clipped at any DPI or text size. The few pixel values go through Px, which scales them
+    # with the font's real pixel height (16 px for Segoe UI 9 pt at 100%).
 
     $font     = New-Object System.Drawing.Font('Segoe UI', 9)
     $fontBold = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $fontMono = New-Object System.Drawing.Font('Consolas', 9)
     $grey     = [System.Drawing.Color]::DimGray
+    $UiScale  = [math]::Max(1.0, $font.Height / 16.0)
+    function Px([double]$Value) { [int][math]::Round($Value * $UiScale) }
+    function New-Padding([double]$Left, [double]$Top, [double]$Right, [double]$Bottom) {
+        New-Object System.Windows.Forms.Padding((Px $Left), (Px $Top), (Px $Right), (Px $Bottom))
+    }
+
+    function New-Table([string[]]$Columns, [string[]]$Rows) {
+        # Columns/Rows: 'AutoSize', 'Percent 50' or 'Absolute 20' (absolute values are scaled).
+        $t = New-Object System.Windows.Forms.TableLayoutPanel
+        $t.Dock = 'Fill'; $t.Margin = New-Padding 0 0 0 0; $t.Padding = New-Padding 0 0 0 0
+        $t.ColumnCount = $Columns.Count; $t.RowCount = $Rows.Count
+        foreach ($isColumn in $true, $false) {
+            foreach ($spec in $(if ($isColumn) { $Columns } else { $Rows })) {
+                $part  = $spec -split ' '
+                $kind  = [System.Windows.Forms.SizeType]$part[0]
+                $value = if ($part.Count -gt 1) { [single]$part[1] } else { [single]0 }
+                if ($kind -eq 'Absolute') { $value = [single](Px $value) }
+                if ($isColumn) { [void]$t.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle($kind, $value))) }
+                else           { [void]$t.RowStyles.Add((New-Object System.Windows.Forms.RowStyle($kind, $value))) }
+            }
+        }
+        $t
+    }
+    function New-Label([string]$Text, [switch]$Hint) {
+        # Wraps to the width of its table cell.
+        $c = New-Object System.Windows.Forms.Label
+        $c.Text = $Text; $c.AutoSize = $true; $c.Dock = 'Fill'; $c.Margin = New-Padding 3 2 3 2
+        if ($Hint) { $c.ForeColor = $grey; $c.Margin = New-Padding 20 0 3 4 }
+        $c
+    }
+    function New-Check([string]$Type, [string]$Text) {
+        $c = if ($Type -eq 'CheckBox' -and ('JAMSlip.WrapCheckBox' -as [type])) { New-Object JAMSlip.WrapCheckBox } else { New-Object "System.Windows.Forms.$Type" }
+        $c.Text = $Text; $c.AutoSize = $true; $c.Dock = 'Fill'; $c.Margin = New-Padding 3 2 3 2
+        $c
+    }
+    function New-Button([string]$Text, [int]$MinWidth = 96) {
+        $c = New-Object System.Windows.Forms.Button
+        $c.Text = $Text; $c.AutoSize = $true; $c.AutoSizeMode = 'GrowOnly'
+        $c.MinimumSize = New-Object System.Drawing.Size((Px $MinWidth), (Px 26))
+        $c.Padding = New-Padding 6 0 6 0; $c.Margin = New-Padding 3 2 3 2
+        $c
+    }
+    function New-Group([string]$Text, [System.Windows.Forms.Control]$Content) {
+        $g = if ('JAMSlip.AutoGroupBox' -as [type]) { New-Object JAMSlip.AutoGroupBox } else { New-Object System.Windows.Forms.GroupBox }
+        $g.Text = $Text; $g.AutoSize = $true; $g.AutoSizeMode = 'GrowAndShrink'; $g.Dock = 'Fill'
+        $g.Margin = New-Padding 3 3 3 3; $g.Padding = New-Padding 6 4 6 6
+        $Content.Dock = 'Fill'; $Content.AutoSize = $true; $Content.AutoSizeMode = 'GrowAndShrink'
+        $g.Controls.Add($Content)
+        $g
+    }
 
     $Form = New-Object System.Windows.Forms.Form
     $Form.Text = $AppTitle
     $Form.Font = $font
-    $Form.ClientSize  = New-Object System.Drawing.Size(990, 790)
-    $Form.MinimumSize = New-Object System.Drawing.Size(1006, 760)
-    $Form.StartPosition = 'CenterScreen'
+    $Form.AutoScaleMode = 'None'                 # sizes already follow the font (see Px)
+    $Form.Padding = New-Padding 6 6 6 4
+    $Form.SuspendLayout()
 
-    function New-Control([string]$Type, [int]$X, [int]$Y, [int]$Width, [int]$Height, [string]$Text = '', [string]$Anchor = 'Top,Left') {
-        $c = New-Object "System.Windows.Forms.$Type"
-        $c.Location = New-Object System.Drawing.Point($X, $Y)
-        $c.Size = New-Object System.Drawing.Size($Width, $Height)
-        if ($Text) { $c.Text = $Text }
-        $c.Anchor = [System.Windows.Forms.AnchorStyles]$Anchor
-        $c
-    }
-
-    # -- queue --
-    $lblQueue = New-Control Label 10 8 760 18 'ISOs to process - add them (or drag ISO files onto the list), check for updates, choose editions, then Start.'
-    $lv = New-Control ListView 10 28 760 232 '' 'Top,Left,Right'
+    # -- queue: list + command buttons --
+    $lblQueue = New-Label 'ISOs to process - add them (or drag ISO files onto the list), check for updates, choose editions, then Start.'
+    $lv = New-Object System.Windows.Forms.ListView
+    $lv.Dock = 'Fill'; $lv.Margin = New-Padding 3 3 3 3
     $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.HideSelection = $false; $lv.MultiSelect = $true; $lv.AllowDrop = $true
-    foreach ($column in @(@('ISO', 245), @('Windows', 150), @('Build now -> after', 115), @('Editions', 80), @('Updates', 75), @('Status', 95))) {
-        [void]$lv.Columns.Add($column[0], $column[1])
+    $lv.ShowItemToolTips = $true                 # the ISO column shows the file name; the tooltip the full path
+    # column widths fit the header or a typical value; the ISO column takes the rest (Resize-QueueColumns)
+    foreach ($column in @(@('ISO', 'SW_DVD9_Win_Server_2022.ISO'), @('Windows', 'Windows 11, version 25H2'), @('Build now -> after', '20348.169 -> 5773'),
+                          @('Editions', '10 of 11'), @('Updates', 'none needed'), @('Status', 'Ready (remove only)'))) {
+        $width = [math]::Max([System.Windows.Forms.TextRenderer]::MeasureText($column[0], $font).Width,
+                             [System.Windows.Forms.TextRenderer]::MeasureText($column[1], $font).Width) + (Px 16)
+        [void]$lv.Columns.Add($column[0], $width)
     }
-    $btnAdd    = New-Control Button 780 28  200 32 'Add ISO...' 'Top,Right'
-    $btnRemove = New-Control Button 780 64  200 32 'Remove selected' 'Top,Right'
-    $btnClear  = New-Control Button 780 100 200 32 'Clear list' 'Top,Right'
-    $btnCheck  = New-Control Button 780 144 200 36 '1. Check for updates' 'Top,Right'
-    $btnStart  = New-Control Button 780 184 200 36 '2. Start' 'Top,Right'
-    $btnCancel = New-Control Button 780 224 200 36 'Cancel' 'Top,Right'
+    $btnAdd    = New-Button 'Add ISO...' 150
+    $btnRemove = New-Button 'Remove selected' 150
+    $btnClear  = New-Button 'Clear list' 150
+    $btnCheck  = New-Button '1. Check for updates' 150
+    $btnStart  = New-Button '2. Start' 150
+    $btnCancel = New-Button 'Cancel' 150
     $btnCheck.Font = $fontBold; $btnStart.Font = $fontBold; $btnCancel.Enabled = $false
+    $btnCheck.Margin = New-Padding 3 12 3 3      # gap between list editing and the run steps
+    $commands = New-Table @('AutoSize') @('AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'AutoSize', 'Percent 100')
+    $commands.AutoSize = $true; $commands.Dock = 'Fill'
+    $row = 0
+    foreach ($b in $btnAdd, $btnRemove, $btnClear, $btnCheck, $btnStart, $btnCancel) { $b.Dock = 'Fill'; $commands.Controls.Add($b, 0, $row); $row++ }
+    $queue = New-Table @('Percent 100', 'AutoSize') @('Percent 100')
+    $queue.Controls.Add($lv, 0, 0); $queue.Controls.Add($commands, 1, 0)
 
     # -- boot media / Secure Boot --
-    $grpBoot = New-Control GroupBox 10 268 480 128 'Boot media / Secure Boot' 'Top,Left'
-    $chkStd  = New-Control CheckBox 12 22 460 20 'Standard ISO (current certificate - Microsoft Windows Production PCA 2011)'
-    $chk2023 = New-Control CheckBox 12 46 460 20 'Insert new Secure Boot certificates (Windows UEFI CA 2023 ISO)'
-    $lblBoot = New-Control Label 30 70 440 52 ("The 2023 ISO is made by Microsoft's Make2023BootableMedia.ps1 (KB5053484). It boots on PCs whose firmware " +
-                                               "trusts Windows UEFI CA 2023 - required where the 2011 certificate has been revoked. Keep both ticked if unsure.")
-    $lblBoot.ForeColor = $grey
-    $grpBoot.Controls.AddRange(@($chkStd, $chk2023, $lblBoot))
+    $chkStd  = New-Check CheckBox 'Standard ISO (current certificate - Microsoft Windows Production PCA 2011)'
+    $chk2023 = New-Check CheckBox 'Insert new Secure Boot certificates (Windows UEFI CA 2023 ISO)'
+    $lblBoot = New-Label -Hint ("The 2023 ISO is made by Microsoft's Make2023BootableMedia.ps1 (KB5053484). It boots on PCs whose firmware " +
+                                "trusts Windows UEFI CA 2023 - required where the 2011 certificate has been revoked. Keep both ticked if unsure.")
+    $bootTable = New-Table @('Percent 100') @('AutoSize', 'AutoSize', 'AutoSize')
+    $bootTable.Controls.Add($chkStd, 0, 0); $bootTable.Controls.Add($chk2023, 0, 1); $bootTable.Controls.Add($lblBoot, 0, 2)
+    $grpBoot = New-Group 'Boot media / Secure Boot' $bootTable
 
     # -- options --
-    $grpOpts  = New-Control GroupBox 500 268 480 128 'Options' 'Top,Left,Right'
-    $chkDef   = New-Control CheckBox 12 22 460 20 'Include Microsoft Defender update for installation images'
-    $chkNet   = New-Control CheckBox 12 46 460 20 'Enable .NET Framework 3.5 in every kept edition'
-    $chkReset = New-Control CheckBox 12 70 460 20 'Reset base (smaller image - installed updates cannot be uninstalled)'
-    $lblOpts  = New-Control Label 30 94 440 28 'Each kept edition, its WinRE and both boot images are patched separately.'
-    $lblOpts.ForeColor = $grey
-    $grpOpts.Controls.AddRange(@($chkDef, $chkNet, $chkReset, $lblOpts))
+    $chkDef   = New-Check CheckBox 'Include Microsoft Defender update for installation images'
+    $chkNet   = New-Check CheckBox 'Enable .NET Framework 3.5 in every kept edition'
+    $chkReset = New-Check CheckBox 'Reset base (smaller image - installed updates cannot be uninstalled)'
+    $lblOpts  = New-Label -Hint 'Each kept edition, its WinRE and both boot images are patched separately.'
+    $optsTable = New-Table @('Percent 100') @('AutoSize', 'AutoSize', 'AutoSize', 'AutoSize')
+    $optsTable.Controls.Add($chkDef, 0, 0); $optsTable.Controls.Add($chkNet, 0, 1); $optsTable.Controls.Add($chkReset, 0, 2); $optsTable.Controls.Add($lblOpts, 0, 3)
+    $grpOpts = New-Group 'Options' $optsTable
 
     # -- folders --
-    $grpDirs = New-Control GroupBox 10 402 970 104 'Folders' 'Top,Left,Right'
-    $rbSame  = New-Control RadioButton 12 20 400 20 'Save new ISOs next to each source ISO'
-    $rbDir   = New-Control RadioButton 12 46 140 20 'Save new ISOs in:'
-    $txtOut  = New-Control TextBox 155 45 700 22 '' 'Top,Left,Right'
-    $btnOut  = New-Control Button 865 44 92 24 'Browse...' 'Top,Right'
-    $lblWork = New-Control Label 12 76 140 20 'Work folder:'
-    $txtWork = New-Control TextBox 155 73 700 22 '' 'Top,Left,Right'
-    $btnWork = New-Control Button 865 72 92 24 'Browse...' 'Top,Right'
-    $grpDirs.Controls.AddRange(@($rbSame, $rbDir, $txtOut, $btnOut, $lblWork, $txtWork, $btnWork))
+    # one row: "Save new ISOs: (o) next to each source ISO  ( ) in: [folder] [Browse...]"
+    $lblSave = New-Label 'Save new ISOs:'
+    $rbSame  = New-Check RadioButton 'next to each source ISO'
+    $rbDir   = New-Check RadioButton 'in:'
+    $lblWork = New-Label 'Work folder:'
+    foreach ($c in $lblSave, $lblWork) { $c.TextAlign = 'MiddleLeft'; $c.Dock = 'Fill' }
+    foreach ($c in $rbSame, $rbDir) { $c.Dock = 'None'; $c.Anchor = 'Left' }
+    $txtOut  = New-Object System.Windows.Forms.TextBox
+    $txtWork = New-Object System.Windows.Forms.TextBox
+    foreach ($t in $txtOut, $txtWork) { $t.Anchor = 'Left,Right'; $t.Margin = New-Padding 3 3 3 3 }
+    $btnOut  = New-Button 'Browse...' 90
+    $btnWork = New-Button 'Browse...' 90
+    $dirsTable = New-Table @('AutoSize', 'AutoSize', 'AutoSize', 'Percent 100', 'AutoSize') @('AutoSize', 'AutoSize')
+    $dirsTable.Controls.Add($lblSave, 0, 0); $dirsTable.Controls.Add($rbSame, 1, 0); $dirsTable.Controls.Add($rbDir, 2, 0)
+    $dirsTable.Controls.Add($txtOut, 3, 0);  $dirsTable.Controls.Add($btnOut, 4, 0)
+    $dirsTable.Controls.Add($lblWork, 0, 1); $dirsTable.Controls.Add($txtWork, 1, 1); $dirsTable.SetColumnSpan($txtWork, 3)
+    $dirsTable.Controls.Add($btnWork, 4, 1)
+    $grpDirs = New-Group 'Folders' $dirsTable
+
+    # Boot media and Options share the width equally; Folders spans both.
+    # Its height is set by Update-SettingsHeight (a table measures its own wrapped rows too short).
+    $settingsPanel = New-Table @('Percent 50', 'Percent 50') @('AutoSize', 'AutoSize')
+    $settingsPanel.Controls.Add($grpBoot, 0, 0); $settingsPanel.Controls.Add($grpOpts, 1, 0)
+    $settingsPanel.Controls.Add($grpDirs, 0, 1); $settingsPanel.SetColumnSpan($grpDirs, 2)
 
     # -- tabs: selected ISO (edition picker + details) and log --
-    $tabs       = New-Control TabControl 10 512 970 236 '' 'Top,Bottom,Left,Right'
+    $tabs       = New-Object System.Windows.Forms.TabControl
+    $tabs.Dock  = 'Fill'; $tabs.Margin = New-Padding 3 6 3 3
     $tabDetails = New-Object System.Windows.Forms.TabPage; $tabDetails.Text = 'Selected ISO'
     $tabLog     = New-Object System.Windows.Forms.TabPage; $tabLog.Text = 'Log'
 
     $split = New-Object System.Windows.Forms.SplitContainer
-    $split.Dock = 'Fill'; $split.SplitterDistance = 360; $split.FixedPanel = 'Panel1'
-    $lblEditions = New-Object System.Windows.Forms.Label
-    $lblEditions.Dock = 'Top'; $lblEditions.Height = 34
-    $lblEditions.Text = "Editions on this ISO - ticked: patch and keep,`r`nunticked: remove from the new ISO"
+    $split.Dock = 'Fill'; $split.FixedPanel = 'Panel1'       # widened in Set-InitialLayout, once the window has its size
+    $lblEditions = New-Label "Editions on this ISO - ticked: patch and keep, unticked: remove from the new ISO"
     $clbEditions = New-Object System.Windows.Forms.CheckedListBox
-    $clbEditions.Dock = 'Fill'; $clbEditions.CheckOnClick = $true; $clbEditions.IntegralHeight = $false
-    $btnKeepAll = New-Object System.Windows.Forms.Button
-    $btnKeepAll.Dock = 'Bottom'; $btnKeepAll.Height = 26; $btnKeepAll.Text = 'Keep all editions'
-    $split.Panel1.Controls.AddRange(@($clbEditions, $btnKeepAll, $lblEditions))   # Fill control first so Top/Bottom dock around it
+    $clbEditions.Dock = 'Fill'; $clbEditions.CheckOnClick = $true; $clbEditions.IntegralHeight = $false; $clbEditions.HorizontalScrollbar = $true
+    $btnKeepAll = New-Button 'Keep all editions' 120
+    $btnKeepAll.Dock = 'Fill'
+    $editionsTable = New-Table @('Percent 100') @('AutoSize', 'Percent 100', 'AutoSize')
+    $editionsTable.Controls.Add($lblEditions, 0, 0); $editionsTable.Controls.Add($clbEditions, 0, 1); $editionsTable.Controls.Add($btnKeepAll, 0, 2)
+    $split.Panel1.Controls.Add($editionsTable)
 
     $txtDetails = New-Object System.Windows.Forms.TextBox
     $txtLog     = New-Object System.Windows.Forms.TextBox
@@ -1627,18 +1823,117 @@ function Show-JAMSlipGui {
         $t.Multiline = $true; $t.ReadOnly = $true; $t.ScrollBars = 'Both'; $t.WordWrap = $false
         $t.Dock = 'Fill'; $t.Font = $fontMono; $t.BackColor = [System.Drawing.Color]::White
     }
+    $txtDetails.WordWrap = $true; $txtDetails.ScrollBars = 'Vertical'      # details reflow with the width; the log keeps its columns
     $split.Panel2.Controls.Add($txtDetails)
     $tabDetails.Controls.Add($split); $tabLog.Controls.Add($txtLog)
     $tabs.TabPages.AddRange(@($tabDetails, $tabLog))
 
-    # -- status bar --
-    $lblStatus   = New-Control Label 10 758 476 22 'Ready.' 'Bottom,Left,Right'
-    $btnHelp     = New-Control Button 496 754 156 28 'Help' 'Bottom,Right'
-    $btnOpenOut  = New-Control Button 660 754 156 28 'Open output folder' 'Bottom,Right'
-    $btnOpenLogs = New-Control Button 824 754 156 28 'Open logs folder' 'Bottom,Right'
+    # -- queue on top, settings + tabs below; the splitter between them can be dragged --
+    $lower = New-Table @('Percent 100') @('Absolute 300', 'Percent 100')
+    $lower.Controls.Add($settingsPanel, 0, 0); $lower.Controls.Add($tabs, 0, 1)
+    $splitMain = New-Object System.Windows.Forms.SplitContainer
+    $splitMain.Dock = 'Fill'; $splitMain.Orientation = 'Horizontal'; $splitMain.Margin = New-Padding 0 0 0 0
+    $splitMain.SplitterWidth = Px 6
+    $splitMain.Panel1.Controls.Add($queue); $splitMain.Panel2.Controls.Add($lower)
 
-    $Form.Controls.AddRange(@($lblQueue, $lv, $btnAdd, $btnRemove, $btnClear, $btnCheck, $btnStart, $btnCancel,
-                              $grpBoot, $grpOpts, $grpDirs, $tabs, $lblStatus, $btnHelp, $btnOpenOut, $btnOpenLogs))
+    # -- status bar --
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Text = 'Ready.'; $lblStatus.Dock = 'Fill'; $lblStatus.TextAlign = 'MiddleLeft'; $lblStatus.AutoEllipsis = $true
+    $btnHelp     = New-Button 'Help' 110
+    $btnOpenOut  = New-Button 'Open output folder' 130
+    $btnOpenLogs = New-Button 'Open logs folder' 130
+    $statusBar = New-Table @('Percent 100', 'AutoSize', 'AutoSize', 'AutoSize') @('AutoSize')
+    $statusBar.AutoSize = $true
+    $statusBar.Controls.Add($lblStatus, 0, 0); $statusBar.Controls.Add($btnHelp, 1, 0); $statusBar.Controls.Add($btnOpenOut, 2, 0); $statusBar.Controls.Add($btnOpenLogs, 3, 0)
+
+    $root = New-Table @('Percent 100') @('AutoSize', 'Percent 100', 'AutoSize')
+    $root.Controls.Add($lblQueue, 0, 0); $root.Controls.Add($splitMain, 0, 1); $root.Controls.Add($statusBar, 0, 2)
+    $Form.Controls.Add($root)
+
+    # -- window size: about 1000 x 830 at 100%, never larger than the screen it opens on --
+    $area = [System.Windows.Forms.Screen]::FromPoint([System.Windows.Forms.Cursor]::Position).WorkingArea
+    $Form.MinimumSize = New-Object System.Drawing.Size([math]::Min((Px 780), $area.Width), [math]::Min((Px 640), $area.Height))
+    $width  = [math]::Max($Form.MinimumSize.Width,  [math]::Min((Px 1000), [int]($area.Width * 0.92)))
+    $height = [math]::Max($Form.MinimumSize.Height, [math]::Min((Px 830),  [int]($area.Height * 0.92)))
+    $Form.StartPosition = 'Manual'
+    $Form.Size = New-Object System.Drawing.Size($width, $height)
+    $Form.Location = New-Object System.Drawing.Point(($area.X + [int](($area.Width - $width) / 2)), ($area.Y + [int](($area.Height - $height) / 2)))
+    $Form.ResumeLayout($true)
+
+    function Resize-QueueColumns {
+        # The ISO column takes whatever the other columns leave (never less than ~140 px).
+        if ($script:SizingColumns -or $lv.Columns.Count -eq 0) { return }
+        $script:SizingColumns = $true
+        try {
+            $others = 0
+            for ($i = 1; $i -lt $lv.Columns.Count; $i++) { $others += $lv.Columns[$i].Width }
+            $isoWidth = [math]::Max((Px 140), $lv.ClientSize.Width - $others - 2)
+            if ($lv.Columns[0].Width -ne $isoWidth) { $lv.Columns[0].Width = $isoWidth }
+        } finally { $script:SizingColumns = $false }
+    }
+
+    function Set-SplitterDistance($Splitter, [int]$Distance, [int]$Panel1Min, [int]$Panel2Min) {
+        # A SplitContainer whose panel minimums don't fit stops laying out its panels, and it throws on
+        # values that don't fit its current size. So when both minimums don't fit (a small screen at a
+        # high scale), panel 1 (the queue buttons / edition list) keeps its minimum, up to 45% of the
+        # room, and panel 2 gets the rest. Never fails.
+        $extent = if ($Splitter.Orientation -eq 'Horizontal') { $Splitter.Height } else { $Splitter.Width }
+        $room   = $extent - $Splitter.SplitterWidth - 1
+        if ($room -le 0) { return }
+        if ($Panel1Min + $Panel2Min -gt $room) {
+            $Panel1Min = [math]::Min($Panel1Min, [int]($room * 0.45))
+            $Panel2Min = $room - $Panel1Min
+        }
+        $Distance = [math]::Max($Panel1Min, [math]::Min($Distance, $room - $Panel2Min))
+        try { $Splitter.Panel1MinSize = 0; $Splitter.Panel2MinSize = 0 } catch { }
+        try { if ($Splitter.SplitterDistance -ne $Distance) { $Splitter.SplitterDistance = $Distance } } catch { }
+        try { $Splitter.Panel1MinSize = $Panel1Min } catch { }
+        try { $Splitter.Panel2MinSize = $Panel2Min } catch { }
+    }
+    $script:SplitMinimums = $null      # @{ Main = @(queue, lower); Editions = @(list, details) }, set when the window loads
+    $splitMain.Add_SizeChanged({
+        if ($script:SplitMinimums) { Set-SplitterDistance $splitMain $splitMain.SplitterDistance $script:SplitMinimums.Main[0] $script:SplitMinimums.Main[1] }
+    })
+    $split.Add_SizeChanged({
+        if ($script:SplitMinimums) { Set-SplitterDistance $split $split.SplitterDistance $script:SplitMinimums.Editions[0] $script:SplitMinimums.Editions[1] }
+    })
+
+    function Get-SettingsHeight([int]$Width) {
+        # Height the three settings groups need at this width, with their texts wrapped.
+        $column = [int]($Width / 2)
+        $top = 0
+        foreach ($g in $grpBoot, $grpOpts) {
+            $top = [math]::Max($top, $g.GetPreferredSize((New-Object System.Drawing.Size(($column - $g.Margin.Horizontal), 0))).Height + $g.Margin.Vertical)
+        }
+        $top + $grpDirs.GetPreferredSize((New-Object System.Drawing.Size(($Width - $grpDirs.Margin.Horizontal), 0))).Height + $grpDirs.Margin.Vertical
+    }
+
+    function Update-SettingsHeight {
+        if ($lower.ClientSize.Width -le 0) { return }
+        $style = $lower.RowStyles[0]
+        $height = Get-SettingsHeight $lower.ClientSize.Width
+        if ([int]$style.Height -ne $height) { $style.Height = $height }
+    }
+    $lower.Add_ClientSizeChanged({ Update-SettingsHeight })
+
+    function Set-InitialLayout {
+        # Needs the real window size, so it runs when the window loads: the minimum window height is
+        # whatever the queue buttons, the settings (wrapped at the minimum width) and a usable tab area
+        # need, and the splitters get their starting positions.
+        $queueMin = $commands.PreferredSize.Height + (Px 6)
+        $minClient = $Form.MinimumSize.Width - ($Form.Width - $Form.ClientSize.Width) - $Form.Padding.Horizontal
+        Update-SettingsHeight
+        $lowerMin = (Get-SettingsHeight $minClient) + (Px 210)
+        $chrome   = $Form.Height - $splitMain.Height            # title bar, borders, top label and status bar
+        $needed   = [math]::Min($chrome + $queueMin + $splitMain.SplitterWidth + $lowerMin, $area.Height)
+        if ($Form.MinimumSize.Height -lt $needed) { $Form.MinimumSize = New-Object System.Drawing.Size($Form.MinimumSize.Width, $needed) }
+        $script:SplitMinimums = @{ Main = @($queueMin, $lowerMin); Editions = @((Px 170), (Px 200)) }
+        Set-SplitterDistance $splitMain ([math]::Max($queueMin, [int]($splitMain.Height * 0.3))) $queueMin $lowerMin
+        Set-SplitterDistance $split ([math]::Max((Px 250), [int]($split.Width * 0.36))) (Px 170) (Px 200)
+        Resize-QueueColumns
+    }
+    $lv.Add_ClientSizeChanged({ Resize-QueueColumns })
+    $Form.Add_Load({ Set-InitialLayout })
 
     # -- apply saved settings --
     $txtWork.Text = $Settings.WorkDir
@@ -1679,7 +1974,9 @@ function Show-JAMSlipGui {
 
     function Show-HelpWindow {
         $window = New-Object System.Windows.Forms.Form
-        $window.Text = "$AppName - Help"; $window.Size = New-Object System.Drawing.Size(940, 720); $window.StartPosition = 'CenterParent'
+        $helpArea = [System.Windows.Forms.Screen]::FromControl($Form).WorkingArea
+        $window.Text = "$AppName - Help"; $window.StartPosition = 'CenterParent'
+        $window.Size = New-Object System.Drawing.Size([math]::Min((Px 940), [int]($helpArea.Width * 0.9)), [math]::Min((Px 720), [int]($helpArea.Height * 0.9)))
         $box = New-Object System.Windows.Forms.TextBox
         $box.Multiline = $true; $box.ReadOnly = $true; $box.ScrollBars = 'Both'; $box.WordWrap = $false
         $box.Dock = 'Fill'; $box.Font = $fontMono; $box.BackColor = [System.Drawing.Color]::White
@@ -1748,7 +2045,8 @@ function Show-JAMSlipGui {
 
     function Update-Row($Item) {
         $t = $Item.Tag
-        $Item.SubItems[0].Text = $t.Path
+        $Item.SubItems[0].Text = [IO.Path]::GetFileName($t.Path)      # full path: tooltip and Selected ISO tab
+        $Item.ToolTipText = $t.Path
         if ($t.Plan) {
             $p = $t.Plan
             $after = if ($p.TargetUBR) { $p.TargetUBR } else { '?' }
@@ -1805,17 +2103,33 @@ function Show-JAMSlipGui {
         $txtDetails.Text = Get-DetailText $t
     }
 
+    function Get-ErrorSummary([string]$Text) {
+        <# The first meaningful line of an engine error (stderr holds a whole PowerShell error record:
+           message, "At C:\...:470 char:19", "+ ..." source lines, CategoryInfo, FullyQualifiedErrorId). #>
+        foreach ($l in ("$Text" -split "`r?`n")) {
+            $s = $l.Trim()
+            if (-not $s -or $s -match '^(At (line:\d+|.+:\d+ char:\d+)|\+|~|CategoryInfo\s*:|FullyQualifiedErrorId\s*:)') { continue }
+            return ($s -replace '^.+\.ps1\s*:\s*', '')      # "C:\...\JAMSlip-gui.ps1 : message" -> "message"
+        }
+        ''
+    }
+
     function Get-DetailText($Tag) {
         if (-not $Tag) { return 'Select one ISO to choose its editions and see what will be applied to it.' }
         $sb = New-Object System.Text.StringBuilder
         $line = { param($s) [void]$sb.AppendLine($s) }
         & $line "ISO:      $($Tag.Path)"
         & $line "Status:   $($Tag.Status)"
-        if (-not $Tag.Plan) { & $line ''; & $line 'Not checked yet - click "1. Check for updates".'; return $sb.ToString() }
+        if ($Tag.Error) { & $line "Problem:  $($Tag.Error)"; & $line '          (full error on the Log tab)' }
+        if (-not $Tag.Plan) {
+            if (-not $Tag.Error) { & $line ''; & $line 'Not checked yet - click "1. Check for updates".' }
+            return $sb.ToString()
+        }
         $p = $Tag.Plan
         & $line "Windows:  $($p.Label)   build $($p.Version)"
         $removed = @($p.Editions | Where-Object { @($Tag.Keep) -notcontains [int]$_.Index })
         & $line ("Editions: keeping {0} of {1}{2}" -f @($Tag.Keep).Count, @($p.Editions).Count, $(if ($removed.Count) { " - removing: " + (($removed | ForEach-Object { $_.Name }) -join ', ') } else { '' }))
+        if ($p.Notice) { & $line ''; & $line "NOTE: $($p.Notice)" }
         & $line ''
         if ($p.UpToDate) {
             & $line "Already at UBR $($p.CurrentUBR), the newest available ($($p.TargetUBR)) - no updates needed."
@@ -1914,6 +2228,7 @@ function Show-JAMSlipGui {
         $uiLog   = Join-Path $guiDir "$Kind-$stamp-$id.log"
         $errFile = Join-Path $guiDir "$Kind-$stamp-$id.err.txt"
         if ($t -and -not $t.PlanFile) { $t.PlanFile = Join-Path $guiDir "plan-$($t.Id).json" }
+        if ($t -and $Kind -ne 'Cleanup') { $t.Error = $null }
         switch ($Kind) {
             'Plan'    { if (Test-Path -LiteralPath $t.PlanFile) { Remove-Item -LiteralPath $t.PlanFile -Force }; $t.Status = 'Checking...' }
             'Run'     { $t.Status = 'Running...'; $t.Outputs = @() }
@@ -1986,12 +2301,19 @@ function Show-JAMSlipGui {
                         $t.Status = 'Ready'; Update-ReadyStatus $t
                     } else {
                         $t.Plan = $null; $t.Status = 'Check failed'
+                        $t.Error = Get-ErrorSummary $errText
+                        if (-not $t.Error) { $t.Error = "the check stopped (exit code $code) - see the Log tab." }
                         if ($errText) { Add-Log "ERROR: $errText`r`n" }
                     }
                 }
                 'Run' {
                     if ($code -eq 0) { $t.Status = 'Done' }
-                    else { $t.Status = 'Failed'; if ($errText) { Add-Log "ERROR: $errText`r`n" } }
+                    else {
+                        $t.Status = 'Failed'
+                        $t.Error = Get-ErrorSummary $errText
+                        if (-not $t.Error) { $t.Error = "the run stopped (exit code $code) - see the Log tab." }
+                        if ($errText) { Add-Log "ERROR: $errText`r`n" }
+                    }
                 }
                 'Cleanup' { $t.Status = 'Cancelled'; $script:CancelRequested = $false; $script:Pending.Clear() }
             }
@@ -2161,7 +2483,10 @@ function Show-JAMSlipGui {
         Show-Selection
         Add-GuiLog "$AppName - $SelfPath"
         $build = [Environment]::OSVersion.Version.Build
-        if ($build -lt 26100) { Add-GuiLog "This PC is build $build - Server 2022 ISOs work; Server 2025 / Windows 11 ISOs need Windows 11 24H2 or newer." }
+        if ($build -lt 26100) {
+            $works = if ($build -ge 22621) { 'Server 2022 and Windows 11 22H2 / 23H2 ISOs work' } else { 'Server 2022 ISOs work' }
+            Add-GuiLog "This PC is build $build - $works; Server 2025 and Windows 11 24H2 or later ISOs need Windows 11 24H2 or newer on this PC."
+        }
         $Form.Activate()
         # Startup check: the Windows ADK provides oscdimg.exe, which builds the ISO files.
         if (Find-Oscdimg) { Add-GuiLog "Windows ADK found: $(Find-Oscdimg)" }
@@ -2184,8 +2509,12 @@ $HelpText = @'
 JAMSlip
 =======
 Slipstreams the newest updates into Windows Server 2022, Windows Server 2025 and Windows 11
-(24H2 / 25H2 / 26H2) ISOs, lets you remove editions you don't need, and can build an extra ISO that
-boots with the new Secure Boot certificate (Windows UEFI CA 2023). Everything is in JAMSlip-gui.ps1.
+(22H2 / 23H2 / 24H2 / 25H2 / 26H2) ISOs, lets you remove editions you don't need, and can build an
+extra ISO that boots with the new Secure Boot certificate (Windows UEFI CA 2023). Everything is in
+JAMSlip-gui.ps1.
+
+Windows 11 22H2 and 23H2 reached end of servicing (the shared branch's last updates came in November
+2026). Their ISOs get those final updates and a warning; for new installs prefer 25H2 or later media.
 
 STARTING IT
   Right-click JAMSlip-gui.ps1 > Run with PowerShell (approve the administrator prompt), or from a
@@ -2231,9 +2560,11 @@ WHAT A RUN DOES (Microsoft Learn "Update Windows installation media with Dynamic
   Then                         Defender update for OS images, a clean install.wim with only the kept
                                editions, and the ISO(s)
   Also: RTM Server 2022 media first gets KB5030216 (required by current updates offline); Server 2025
-  and Windows 11 checkpoint updates (KB5043080) are installed only where needed; install.esd media is
-  converted to install.wim (kept editions only). At the end every image's build and the signer of each
-  ISO's boot manager are reported.
+  and Windows 11 24H2+ checkpoint updates (KB5043080) are installed only where needed; install.esd media
+  is converted to install.wim (kept editions only). At the end every image's build and the signer of
+  each ISO's boot manager are reported.
+  Windows 11 22H2/23H2: both get the same "version 23H2" updates; a 22H2 ISO stays 22H2 (build 22621).
+  Servicing them needs a Windows 11 22H2 or newer PC.
 
 COMMAND LINE (elevated PowerShell)
   .\JAMSlip-gui.ps1 -SourceIso "D:\ISO\Server2022.iso"
@@ -2242,6 +2573,7 @@ COMMAND LINE (elevated PowerShell)
            -EnableNetFx3  -ResetBase  -SkipDefender  -UsePinnedUpdates  -OutputDir  -WorkDir
            -KeepWorkFiles  -DetailedDismLog  -InstallAdk  -CleanupOnly
   Edition numbers are the index numbers on the source ISO (the Selected ISO tab shows them).
+  -ExpectedOs Win11 accepts any supported Windows 11 version.
   Get-Help .\JAMSlip-gui.ps1 -Full describes every parameter.
 
 SECURITY
