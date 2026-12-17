@@ -2076,6 +2076,7 @@ namespace JAMSlip {
                        Keep = @(); Status = 'Not checked'; Outputs = @() }
         Update-Row $item
         [void]$lv.Items.Add($item)
+        if ($lv.SelectedItems.Count -eq 0) { $item.Selected = $true }     # its editions show once it's checked
         $Settings.LastFolder = Split-Path $full
     }
 
@@ -2115,7 +2116,7 @@ namespace JAMSlip {
     }
 
     function Get-DetailText($Tag) {
-        if (-not $Tag) { return 'Select one ISO to choose its editions and see what will be applied to it.' }
+        if (-not $Tag) { return 'Click one ISO in the list above to see its editions (Pro, Enterprise, ...), choose which to keep, and see what will be applied to it.' }
         $sb = New-Object System.Text.StringBuilder
         $line = { param($s) [void]$sb.AppendLine($s) }
         & $line "ISO:      $($Tag.Path)"
@@ -2188,6 +2189,7 @@ namespace JAMSlip {
     $script:Job = $null                                       # @{ Kind; Item; Proc; UiLog; ErrFile; Pos }
     $script:Pending = New-Object System.Collections.Queue     # queued @{ Kind; Item }
     $script:CancelRequested = $false
+    $script:ShowEditionsWhenIdle = $false                     # a check succeeded: show the Selected ISO tab when the queue ends
 
     function Set-Busy([bool]$Busy) {
         foreach ($c in $btnAdd, $btnRemove, $btnClear, $btnCheck, $btnStart, $grpBoot, $grpOpts, $grpDirs) { $c.Enabled = -not $Busy }
@@ -2299,6 +2301,12 @@ namespace JAMSlip {
                         $previous  = @($t.Keep | Where-Object { $available -contains $_ })
                         $t.Keep = if ($previous.Count) { $previous } else { $available }
                         $t.Status = 'Ready'; Update-ReadyStatus $t
+                        # show this ISO's editions unless the user has picked one ISO themselves
+                        if ($lv.SelectedItems.Count -ne 1 -and $lv.Items.Contains($j.Item)) {
+                            foreach ($other in @($lv.SelectedItems)) { $other.Selected = $false }
+                            $j.Item.Selected = $true
+                        }
+                        $script:ShowEditionsWhenIdle = $true
                     } else {
                         $t.Plan = $null; $t.Status = 'Check failed'
                         $t.Error = Get-ErrorSummary $errText
@@ -2342,6 +2350,11 @@ namespace JAMSlip {
         $lblStatus.Text = "Idle. $done ISO(s) done."
         Add-GuiLog 'Queue finished.'
         Show-Selection
+        if ($script:ShowEditionsWhenIdle) {
+            $script:ShowEditionsWhenIdle = $false
+            $selected = Get-SelectedTag
+            if ($selected -and $selected.Plan) { $tabs.SelectedTab = $tabDetails }      # editions + updates; the log stays one click away
+        }
     }
 
     function Stop-CurrentJob {
