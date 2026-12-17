@@ -1,5 +1,8 @@
 # Changelog
 
+## v4.1.1 - 2026-12-17: Editions shown after a check
+- **Edition picker:** after "Check for updates" the window now shows the editions it found. Before, the list stayed empty unless one ISO was selected by hand, and the window stayed on the Log tab, so the editions looked missing (only "10 of 10" in the Editions column). A newly added ISO is now selected. A successful check selects its ISO, unless you already picked one. When the checks finish, the Selected ISO tab opens.
+
 ## v4.1 - 2026-12-17: Windows 11 22H2 / 23H2 and a responsive GUI
 - **Windows 11 22H2 and 23H2 media (builds 22621 / 22631):** supported. Both share one servicing branch, and the catalog now names its updates "Windows 11, version 23H2". That branch reached end of servicing on November 10, 2026, so these ISOs get its final updates: KB5136483 (cumulative, UBR 7714), KB5131097 (Safe OS), KB5127363 (Setup) and KB5127692 (.NET). The catalog lookup counts back from November 2026 for this branch, so it keeps finding those packages; the built-in list has them too. A 22H2 ISO stays 22H2 (no enablement package).
 - **End-of-servicing warning:** checking or updating a 22H2/23H2 ISO logs a warning, and the plan gets `EndOfServicing` and `Notice` fields.

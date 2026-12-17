@@ -73,6 +73,7 @@ The full history is in the commits. Each version is tagged; see [CHANGELOG.md](C
 | `v3.0` | 2026-10-29 | Edition removal; code review: work-folder lockdown, signature checks, PE signer check, quieter logs |
 | `v4.0` | 2026-10-29 | **JAMSlip**: single file, ADK check and installer on startup, embedded Microsoft-signed Make2023 |
 | `v4.1` | 2026-12-17 | Windows 11 22H2/23H2 media (final updates, end-of-servicing warning); responsive, DPI-aware GUI |
+| `v4.1.1` | 2026-12-17 | Fix: the editions found by a check are shown in the edition picker |
 
 ## Tests
 
